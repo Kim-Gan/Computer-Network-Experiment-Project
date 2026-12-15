@@ -8,7 +8,7 @@
 安装 Visual Studio C++ 桌面开发工具和与该版本匹配的 CMake（至少 3.28）。在开发者 PowerShell 的仓库根目录执行以下命令。
 
 ```powershell
-cmake -S . -B build-audio -A x64 -DPJMEDIA_WITH_VIDEO=OFF
+cmake -S . -B build-audio -A x64 -DPJMEDIA_WITH_VIDEO=OFF -DPJ_BUILD_APPS=ON
 cmake --build build-audio --config Debug --target pjsua
 ```
 
