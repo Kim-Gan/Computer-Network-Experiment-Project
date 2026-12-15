@@ -1,0 +1,26 @@
+# Local CMake builds
+/build/
+/build-*/
+/out/
+/cmake-build-*/
+CMakeUserPresets.json
+
+# Visual Studio and Qt Creator
+.vs/
+.qtcreator/
+*.user
+*.suo
+
+# Local settings and experiment data
+.env
+*.local.json
+*.sqlite*
+*.db
+*.log
+*.pcap
+*.pcapng
+/recordings/
+/dist/
+*.p12
+*.pfx
+*privkey.pem

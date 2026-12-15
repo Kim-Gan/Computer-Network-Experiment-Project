@@ -1,0 +1,230 @@
+# Thread Sanitizer suppressions for PJSIP
+# Add suppressions here if needed when TSan detects false positives
+#
+# Disable data race warnings as most are by design or harmless
+# Focus on deadlock reports only (e.g., lock-order-inversion)
+race:*
+
+#=============================================================================
+# Lock-order-inversion between sip dialog and sip transaction
+# Check https://github.com/pjsip/pjproject/pull/4755 for more details
+
+# Example stack trace:
+# Mutex M1 acquired here while holding mutex M0 in thread T2:
+#4 pj_grp_lock_acquire ../src/pj/lock.c:486
+#5 pjsip_tsx_set_transport ../src/pjsip/sip_transaction.c:1841
+#6 pjsip_dlg_send_request ../src/pjsip/sip_dialog.c:1384
+#7 pjsip_inv_send_msg ../src/pjsip-ua/sip_inv.c:3825
+
+# Mutex M0 acquired here while holding mutex M1 in thread T2:
+#4 pj_grp_lock_acquire ../src/pj/lock.c:486
+#5 pjsip_dlg_inc_lock ../src/pjsip/sip_dialog.c:965
+#6 pjsip_inv_create_ack ../src/pjsip-ua/sip_inv.c:3732
+#7 inv_send_ack ../src/pjsip-ua/sip_inv.c:583
+#8 inv_on_state_early ../src/pjsip-ua/sip_inv.c:5217
+#9 mod_inv_on_tsx_state ../src/pjsip-ua/sip_inv.c:859
+#10 pjsip_dlg_on_tsx_state ../src/pjsip/sip_dialog.c:2249
+#11 mod_ua_on_tsx_state ../src/pjsip/sip_ua_layer.c:186
+#12 tsx_set_state ../src/pjsip/sip_transaction.c:1460
+#13 tsx_on_state_proceeding_uac ../src/pjsip/sip_transaction.c:3404
+#14 pjsip_tsx_recv_msg ../src/pjsip/sip_transaction.c:2061
+
+# Disabled as lock chain mechanism has been implemented
+# deadlock:pjsip_dlg_on_tsx_state
+
+#=============================================================================
+# Lock-order-inversion in pjsip_endpoint
+# Example stack trace:
+# Mutex of pjsip_endpoint acquired here while holding mutex of pjsip_tsx:
+#1 pj_rwmutex_lock_read ../src/pj/os_core_unix.c:1830
+#2 endpt_on_tx_msg ../src/pjsip/sip_endpoint.c:1114
+#3 pjsip_transport_send ../src/pjsip/sip_transport.c:1010
+#4 stateless_send_transport_cb ../src/pjsip/sip_util.c:1305
+#5 stateless_send_resolver_callback ../src/pjsip/sip_util.c:1444
+#6 pjsip_resolve ../src/pjsip/sip_resolve.c:399
+#7 pjsip_endpt_resolve ../src/pjsip/sip_endpoint.c:1205
+#8 pjsip_endpt_send_request_stateless ../src/pjsip/sip_util.c:1513
+#9 tsx_send_msg ../src/pjsip/sip_transaction.c:2597
+#10 tsx_on_state_null ../src/pjsip/sip_transaction.c:2869
+#11 pjsip_tsx_send_msg ../src/pjsip/sip_transaction.c:2021
+#
+# Mutex of pjsip_tsx acquired here while holding mutex of pjsip_endpoint:
+#4 pj_grp_lock_acquire ../src/pj/lock.c:486
+#5 pjsip_tsx_recv_msg ../src/pjsip/sip_transaction.c:2058
+#6 mod_tsx_layer_on_rx_response ../src/pjsip/sip_transaction.c:1044
+#7 pjsip_endpt_process_rx_data ../src/pjsip/sip_endpoint.c:975
+#8 endpt_on_rx_msg ../src/pjsip/sip_endpoint.c:1119
+#9 pjsip_tpmgr_receive_packet ../src/pjsip/sip_transport.c:2465
+#
+# Note that this is actually safe since pjsip_endpt_process_rx_data() and
+# endpt_on_tx_msg() use a read lock. If you want to avoid the warning,
+# app can register all modules first by calling pjsip_endpt_register_module()
+# during startup, before calling pjsip_endpt_handle_events(). Alternatively,
+# you can enable the suppression below.
+#
+# deadlock:pj_rwmutex_lock_read
+#
+# Note that you shouldn't use deadlock:endpt_on_tx_msg or
+# deadlock:endpt_on_rx_msg as this will basically filter all message
+# processing threads, and may potentially suppress genuine deadlock issue.
+#=============================================================================
+
+#=============================================================================
+# Lock-order-inversion inside libdbus (used by SDL2 on Linux)
+# This is not a PJSIP bug. TSan detects a potential deadlock between two
+# internal dbus mutexes acquired in the SDL video device worker thread
+# (job_thread in sdl_dev.c), triggered during pjsua video subsystem init.
+#
+# Example stack trace:
+#   Mutex M1 acquired here while holding mutex M0 in thread T2:
+#   #0 pthread_mutex_lock (libtsan.so.2)
+#   #1 <null> (libdbus-1.so.3)
+#   #2 job_thread ../src/pjmedia-videodev/sdl_dev.c
+#
+#   Mutex M0 acquired here while holding mutex M1 in thread T2:
+#   #0 pthread_mutex_lock (libtsan.so.2)
+#   #1 <null> (libdbus-1.so.3)
+#   #2 job_thread ../src/pjmedia-videodev/sdl_dev.c
+deadlock:libdbus
+#=============================================================================
+
+#=============================================================================
+# Lock-order-inversion between PJSUA_LOCK and a dialog's group lock,
+# observed inside PJSUA's internal callback handlers reached from the
+# SIP stack (outgoing call setup, incoming UAS, media update, etc.).
+#
+# Two orderings appear on the same thread within one PJSUA operation:
+#   M0 -> M1: PJSUA holds PJSUA_LOCK; pjsip_dlg_create_{uac,uas} and
+#     friends briefly acquire the new dialog's grp_lock via
+#     pj_grp_lock_add_handler to install a handler.
+#   M1 -> M0: the SIP stack's transport / SDP / tsx-state callback chain
+#     reaches a PJSUA internal handler (pjsua_call_on_state_changed,
+#     pjsua_call_on_incoming, etc.). Those handlers use PJSUA_RELEASE_LOCK
+#     / PJSUA_RELOCK around user-callback invocations; the RELOCK
+#     re-acquires PJSUA_LOCK while the dialog grp_lock is still held
+#     upstream by the SIP stack.
+#
+# PJSUA already drops PJSUA_LOCK around user callbacks, but the dialog
+# grp_lock is held by the SIP stack and outside PJSUA's control.
+# Eliminating it would require reworking PJSUA's lock topology.
+deadlock:pjsua_call_on_state_changed
+deadlock:pjsua_call_on_incoming
+#=============================================================================
+
+#=============================================================================
+# Lock-order-inversion between PJSUA_LOCK and a transaction's group lock
+# on the registration path, seen whenever a NAT Contact rewrite succeeds.
+#
+# Two orderings appear on the same thread:
+#   M0 -> M1: regc_cb() takes PJSUA_LOCK, then acc_check_nat_addr()
+#     rewrites the Contact and re-registers. pjsua_acc_set_registration()
+#     does PJSUA_UNLOCK() before pjsip_regc_send() precisely to avoid
+#     this, but PJSUA_LOCK is a recursive mutex (pjsua_core.c, created
+#     with pj_mutex_create_recursive) and regc_cb already holds it, so
+#     the unlock only decrements the recursion count. pjsip_regc_send()
+#     then reaches pjsip_tsx_set_transport() and takes the new
+#     transaction's grp_lock with PJSUA_LOCK still held.
+#   M1 -> M0: regc_cb() / regc_tsx_cb() are invoked from tsx_set_state()
+#     with the transaction grp_lock already held, and take PJSUA_LOCK.
+#
+# This is the same recursive-lock problem noted in the disabled
+# acc_delete_deferred_test in pjsua_auth_test.c. It is not specific to
+# the test that exposes it: every real contact rewrite takes this path,
+# since acc_check_nat_addr() re-registers for any contact_rewrite_method
+# below PJSUA_CONTACT_REWRITE_ALWAYS_UPDATE. Fixing it means deferring
+# the re-registration out of the callback, or making the unlock
+# recursion-aware - a PJSUA lock topology change, not a local one.
+#
+# Suppressed on acc_check_nat_addr because that frame is unique to this
+# cycle. regc_cb / regc_tsx_cb are deliberately left unsuppressed so
+# other deadlocks on the registration path still surface.
+deadlock:acc_check_nat_addr
+#=============================================================================
+
+#=============================================================================
+# The same cycle in other senders, exposed by pjsua_acc_test:
+#   M0 -> M1: acc_set_registration() releases only its own level of
+#     PJSUA_LOCK, so pjsip_regc_send() takes the new transaction's
+#     grp_lock under the caller's: handle_ip_change_on_acc(), or
+#     pjsua_acc_on_tp_state_changed(), re-registers through
+#     pjsua_acc_update_contact_on_ip_change(); pjsua_acc_modify()
+#     re-registers; the test's unreg_in_window(), final_window_test() and
+#     abandon_window_test() send or poll under PJSUA_LOCK on purpose, while
+#     another thread waits for it in regc_cb().
+#     pjsua_acc_del2() unregisters the account it deletes (pjsua2-test).
+#   M1 -> M0: regc_cb() / regc_tsx_cb(), as above.
+#
+# Both orders can be on the same transaction (the request sent under
+# PJSUA_LOCK, then its response), but the sender takes that lock only
+# before and during the send, i.e. before another thread can hold it,
+# and not again afterwards, so the two cannot wait for each other.
+#
+# Suppressed on these callers only, so that other senders on the
+# registration path still surface.
+deadlock:pjsua_acc_update_contact_on_ip_change
+deadlock:pjsua_acc_modify
+deadlock:pjsua_acc_del2
+deadlock:unreg_in_window
+deadlock:final_window_test
+deadlock:abandon_window_test
+#=============================================================================
+
+#=============================================================================
+# Lock-order-inversion between PJSUA_LOCK and a server presence
+# subscription's dialog grp_lock, exposed by pjsua_pres_test.
+#
+# Two orderings appear on the same thread:
+#   M0 -> M1: pres_on_rx_request() holds PJSUA_LOCK and creates the UAS
+#     dialog (pjsip_dlg_create_uas_and_inc_lock), taking its grp_lock.
+#     pjsua_pres_notify(), pjsua_pres_update_acc() and
+#     pjsua_pres_delete_acc() likewise send on the dialog under
+#     PJSUA_LOCK.
+#   M1 -> M0: pres_evsub_on_srv_state() is invoked from
+#     pjsip_dlg_on_tsx_state() with the dialog grp_lock held (e.g. on an
+#     unsubscribe), and takes PJSUA_LOCK to look up the subscription and
+#     erase it from the account's pres_srv_list.
+#
+# PJSUA_LOCK guards pres_srv_list in all of the above, so the callback
+# cannot drop it without a PJSUA lock topology change, as with the call
+# and registration cycles above.
+#
+# Suppressed on pres_evsub_on_srv_state because that frame is unique to
+# this cycle.
+deadlock:pres_evsub_on_srv_state
+#=============================================================================
+
+#=============================================================================
+# Lock-order-inversion inside pjmedia event manager when an event
+# subscriber callback publishes another event (nested publish).
+#
+# Two orderings appear on the event worker thread:
+#   M0 -> M1: event_mgr_distribute_events holds mgr->mutex and briefly
+#     acquires mgr->cb_mutex (the cb_mutex serializes callback execution
+#     against unsubscribe); mgr->mutex is then released before invoking
+#     the subscriber callback while cb_mutex remains held.
+#   M1 -> M0: the subscriber callback calls pjmedia_event_publish, which
+#     re-acquires mgr->mutex while cb_mutex is still held.
+#
+# This is a pjmedia event manager design issue; reworking the lock
+# topology to make the worker drop both locks before the callback (and
+# reorder publish's locking) would require a separate, broader change.
+deadlock:event_mgr_distribute_events
+#=============================================================================
+
+#=============================================================================
+# Lock-order-inversion between PJSUA_LOCK and a new call's dialog
+# grp_lock when the media transport is created asynchronously (e.g. ICE).
+#
+#   M0 -> M1: pjsua_call_make_call2() holds PJSUA_LOCK and creates the
+#     dialog (pjsip_dlg_create_uac), taking its grp_lock.
+#   M1 -> M0: on_make_call_med_tp_complete() runs with the dialog
+#     grp_lock held (from acquire_call(), which takes both locks by
+#     trylock and then releases PJSUA_LOCK) and takes PJSUA_LOCK.
+#
+# make_call takes the dialog lock only while the dialog is not yet
+# reachable by another thread, so the two cannot wait for each other.
+#
+# Suppressed on on_make_call_med_tp_complete because that frame is
+# unique to this cycle.
+deadlock:on_make_call_med_tp_complete
+#=============================================================================

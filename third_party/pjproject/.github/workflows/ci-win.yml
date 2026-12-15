@@ -1,0 +1,1267 @@
+name: CI Windows
+on:
+  push:
+    branches:
+      - 'master'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+# Cancel superseded runs on the same ref (e.g. a force-push to a PR) so they
+# stop holding CI runner slots.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI_WIN_ARGS: -w 3 --shuffle
+  CI_MODE: --ci-mode
+  # Setting CI_RUNNER to empty should disable cirunner
+  CI_RUNNER: python ${{ github.workspace }}/cirunner/cirunner.py -t 3600 -o ${{ github.workspace }}/artifacts --
+jobs:
+  # Draft PRs run the build only jobs. Skipping this job skips every test job
+  # that needs it.
+  detect-changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    outputs:
+      # Aggregate dependency groups — each combines the raw path filters
+      # relevant to a set of test jobs, so per-job conditions are one-liners.
+      pjlib_deps: ${{ steps.filter.outputs.core == 'true' || steps.filter.outputs.tests == 'true' || steps.filter.outputs.ci == 'true' }}
+      pjnath_deps: ${{ steps.filter.outputs.core == 'true' || steps.filter.outputs.pjlib_util == 'true' || steps.filter.outputs.pjnath == 'true' || steps.filter.outputs.tests == 'true' || steps.filter.outputs.ci == 'true' }}
+      pjmedia_deps: ${{ steps.filter.outputs.core == 'true' || steps.filter.outputs.pjlib_util == 'true' || steps.filter.outputs.pjmedia == 'true' || steps.filter.outputs.tests == 'true' || steps.filter.outputs.ci == 'true' }}
+      pjsip_deps: ${{ steps.filter.outputs.core == 'true' || steps.filter.outputs.pjlib_util == 'true' || steps.filter.outputs.pjsip == 'true' || steps.filter.outputs.tests == 'true' || steps.filter.outputs.ci == 'true' }}
+      pjmedia_pjsip_deps: ${{ steps.filter.outputs.core == 'true' || steps.filter.outputs.pjlib_util == 'true' || steps.filter.outputs.pjmedia == 'true' || steps.filter.outputs.pjsip == 'true' || steps.filter.outputs.tests == 'true' || steps.filter.outputs.ci == 'true' }}
+      pjnath_pjmedia_deps: ${{ steps.filter.outputs.core == 'true' || steps.filter.outputs.pjlib_util == 'true' || steps.filter.outputs.pjnath == 'true' || steps.filter.outputs.pjmedia == 'true' || steps.filter.outputs.tests == 'true' || steps.filter.outputs.ci == 'true' }}
+      pjnath_pjsip_deps: ${{ steps.filter.outputs.core == 'true' || steps.filter.outputs.pjlib_util == 'true' || steps.filter.outputs.pjnath == 'true' || steps.filter.outputs.pjsip == 'true' || steps.filter.outputs.tests == 'true' || steps.filter.outputs.ci == 'true' }}
+      any_src: ${{ steps.filter.outputs.core == 'true' || steps.filter.outputs.pjlib_util == 'true' || steps.filter.outputs.pjnath == 'true' || steps.filter.outputs.pjmedia == 'true' || steps.filter.outputs.pjsip == 'true' || steps.filter.outputs.pjsip_apps == 'true' || steps.filter.outputs.tests == 'true' || steps.filter.outputs.ci == 'true' }}
+      cmake: ${{ steps.filter.outputs.cmake == 'true' }}
+    steps:
+    - uses: actions/checkout@v5
+    - uses: dorny/paths-filter@v4
+      if: github.event_name == 'pull_request'
+      id: filter
+      with:
+        filters: |
+          core:
+            - 'pjlib/**'
+            - 'build/**'
+            - 'configure*'
+            - 'aconfigure*'
+            - 'Makefile'
+            - '*.mak*'
+            - 'third_party/**'
+          pjlib_util:
+            - 'pjlib-util/**'
+          pjnath:
+            - 'pjnath/**'
+          pjmedia:
+            - 'pjmedia/**'
+          pjsip:
+            - 'pjsip/**'
+          pjsip_apps:
+            - 'pjsip-apps/**'
+          tests:
+            - 'tests/**'
+          ci:
+            - '.github/**'
+          cmake:
+            - 'CMakeLists.txt'
+            - '**/CMakeLists.txt'
+            - 'cmake/**'
+            - '**/*.cm'
+            - 'libpjproject.pc.in'
+            - 'tests/cmake/**'
+            - '.github/**'
+
+  default:
+    runs-on: windows-2022
+    name: Default / build only
+    steps:
+    - uses: actions/checkout@master
+    - name: Install Windows Debugging Tools
+      run: |
+        choco install windows-sdk-10-version-2004-windbg --yes --no-progress
+      shell: powershell
+    - name: install cirunner
+      run: |
+        git clone --depth 1 https://github.com/pjsip/cirunner.git
+        cirunner/installwindows.ps1
+    - name: get swig
+      run: Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/swigwin-4.1.1.zip"  -OutFile ".\swigwin.zip"
+      shell: powershell
+    - name: expand swig
+      run: |
+        Expand-Archive -LiteralPath .\swigwin.zip -DestinationPath .\swigwin\; pwd
+        cd swigwin\swigwin-4.1.1
+        Add-Content ..\..\swig_path.txt $pwd.Path
+      shell: powershell
+    - name: config site
+      run: |
+        echo #define PJ_TODO(x) > pjlib\include\pj\config_site.h
+      shell: cmd
+    - name: MSBuild
+      run: |
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        msbuild pjproject-vs14.sln /p:PlatformToolset=v143 /p:Configuration=Debug /p:Platform=win32
+      shell: cmd
+    - name: build swig
+      run: |
+        set /P SWIG_PATH=<swig_path.txt
+        set PATH=%PATH%;%SWIG_PATH%
+        dir pjlib/include/pj/config_site.h
+        type pjlib/include/pj/config_site.h
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        set INCLUDE=%INCLUDE%;%JAVA_HOME%\include;%JAVA_HOME%\include\win32
+        cd pjsip-apps/build
+        msbuild swig_java_pjsua2.vcxproj /p:PlatformToolset=v143 /p:Configuration=Debug-Dynamic /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: upload artifacts on failure
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}
+        path: artifacts
+
+  openssl-1:
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.pjmedia_deps == 'true'
+    runs-on: windows-2022
+    name: OpenSSL / pjlib,util,pjmedia
+    steps:
+    - uses: actions/checkout@master
+    - name: Install Windows Debugging Tools
+      run: |
+        choco install windows-sdk-10-version-2004-windbg --yes --no-progress
+      shell: powershell
+    - name: install cirunner
+      run: |
+        git clone --depth 1 https://github.com/pjsip/cirunner.git
+        cirunner/installwindows.ps1
+    - name: get openssl
+      run: Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/openssl-1.1.1s-win.zip" -OutFile ".\openssl.zip"
+      shell: powershell
+    - name: expand openssl
+      run: |
+        Expand-Archive -LiteralPath .\openssl.zip -DestinationPath .;
+        cd openssl_build
+        Add-Content ..\openssl_dir.txt $pwd.Path
+      shell: powershell
+    - name: check openssl folder
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        dir %OPENSSL_DIR%\include
+        dir %OPENSSL_DIR%\lib
+      shell: cmd
+    - name: config site
+      run:
+        cd pjlib/include/pj; cp config_site_test.h config_site.h; Add-Content config_site.h "#define PJ_HAS_SSL_SOCK 1"
+      shell: powershell
+    - name: check VsDevCmd.bat
+      run: |
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do dir "%%i\Common7\Tools\VsDevCmd.bat"
+      shell: cmd
+    - name: MSBuild
+      working-directory: .
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        set INCLUDE=%INCLUDE%;%OPENSSL_DIR%\include
+        set LIB=%LIB%;%OPENSSL_DIR%\lib
+        msbuild pjproject-vs14.sln /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: pjlib-test
+      run: |
+        $env:OPENSSL_DIR = Get-Content .\openssl_dir.txt
+        $env:PATH+=";$env:OPENSSL_DIR\bin"
+        cd pjlib/bin
+        Invoke-Expression "$env:CI_RUNNER ./pjlib-test-i386-Win32-vc14-Release.exe $env:CI_WIN_ARGS $env:CI_MODE"
+      shell: powershell
+    - name: pjlib-util-test
+      run: |
+        $env:OPENSSL_DIR = Get-Content .\openssl_dir.txt
+        $env:PATH+=";$env:OPENSSL_DIR\bin"
+        cd pjlib-util/bin
+        Invoke-Expression "$env:CI_RUNNER ./pjlib-util-test-i386-Win32-vc14-Release.exe $env:CI_WIN_ARGS"
+      shell: powershell
+    - name: pjmedia-test
+      run: |
+        $env:OPENSSL_DIR = Get-Content .\openssl_dir.txt
+        $env:PATH+=";$env:OPENSSL_DIR\bin"
+        cd pjmedia/bin
+        Invoke-Expression "$env:CI_RUNNER ./pjmedia-test-i386-Win32-vc14-Release.exe $env:CI_WIN_ARGS"
+      shell: powershell
+    - name: upload artifacts on failure
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}
+        path: artifacts
+
+  openssl-2:
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.any_src == 'true'
+    runs-on: windows-2022
+    name: OpenSSL / pjsip,pjsua
+    env:
+      PYTHONUTF8: 1  # This forces Python to use UTF-8
+    steps:
+    - uses: actions/checkout@master
+    - name: Install Windows Debugging Tools
+      run: |
+        choco install windows-sdk-10-version-2004-windbg --yes --no-progress
+      shell: powershell
+    - name: install cirunner
+      run: |
+        git clone --depth 1 https://github.com/pjsip/cirunner.git
+        cirunner/installwindows.ps1
+    - name: get openssl
+      run: Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/openssl-1.1.1s-win.zip" -OutFile ".\openssl.zip"
+      shell: powershell
+    - name: expand openssl
+      run: |
+        Expand-Archive -LiteralPath .\openssl.zip -DestinationPath .; pwd
+        cd openssl_build
+        Add-Content ..\openssl_dir.txt $pwd.Path
+      shell: powershell
+    - name: check openssl folder
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        dir "%OPENSSL_DIR%\include"
+        dir "%OPENSSL_DIR%\lib"
+      shell: cmd
+    - name: install SIPp
+      run: |
+        Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/sipp-3.2-win.zip" -OutFile ".\sipp.zip"
+        Expand-Archive -LiteralPath .\sipp.zip -DestinationPath .
+        cd sipp
+        Add-Content ..\sipp_dir.txt $pwd.Path
+        cd ..
+      shell: powershell
+    - name: config site
+      run:
+        cd pjlib/include/pj; cp config_site_test.h config_site.h; Add-Content config_site.h "#define PJ_HAS_SSL_SOCK 1"
+      shell: powershell
+    - name: check VsDevCmd.bat
+      run: |
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do dir "%%i\Common7\Tools\VsDevCmd.bat"
+      shell: cmd
+    - name: MSBuild
+      working-directory: .
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        set INCLUDE=%INCLUDE%;%OPENSSL_DIR%\include
+        set LIB=%LIB%;%OPENSSL_DIR%\lib
+        msbuild pjproject-vs14.sln /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: build test tools cmp_wav
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        cd tests/pjsua/tools
+        set INCLUDE=%INCLUDE%;%OPENSSL_DIR%\include
+        set LIB=%LIB%;%OPENSSL_DIR%\lib
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        msbuild cmp_wav.vcxproj /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: get test tool visqol
+      run: |
+        Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/visqol_win.zip" -OutFile ".\visqol_win.zip"
+        Expand-Archive -LiteralPath .\visqol_win.zip -DestinationPath tests\pjsua\tools
+      shell: powershell
+    - name: set up Python 3.10 for pjsua test
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.10'
+    - name: Install PESQ and Dependencies
+      run: |
+        python -m pip install --upgrade pip setuptools wheel
+        python -m pip install numpy cython
+        python -m pip install pesq scipy
+      shell: cmd
+    - name: pjsip-test
+      run: |
+        $env:OPENSSL_DIR = Get-Content .\openssl_dir.txt
+        $env:PATH+=";$env:OPENSSL_DIR\bin"
+        cd pjsip/bin
+        Invoke-Expression "$env:CI_RUNNER ./pjsip-test-i386-Win32-vc14-Release.exe $env:CI_MODE $env:CI_WIN_ARGS"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Invoke-Expression "$env:CI_RUNNER ./pjsua2-test-i386-Win32-vc14-Release.exe"
+      shell: powershell
+    - name: python pjsua tests
+      run: |
+        $env:OPENSSL_DIR = Get-Content .\openssl_dir.txt
+        $env:SIPP_DIR = Get-Content .\sipp_dir.txt
+        $env:PATH+=";$env:OPENSSL_DIR\bin"
+        $env:PATH+=";$env:SIPP_DIR"
+        cd tests/pjsua
+        echo python runall.py
+      shell: powershell
+    - name: upload artifacts on failure
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}
+        path: artifacts
+
+  openssl-3:
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.pjnath_deps == 'true'
+    runs-on: windows-2022
+    name: OpenSSL / pjnath
+    steps:
+    - uses: actions/checkout@master
+    - name: Install Windows Debugging Tools
+      run: |
+        choco install windows-sdk-10-version-2004-windbg --yes --no-progress
+      shell: powershell
+    - name: install cirunner
+      run: |
+        git clone --depth 1 https://github.com/pjsip/cirunner.git
+        cirunner/installwindows.ps1
+    - name: get openssl
+      run: Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/openssl-1.1.1s-win.zip" -OutFile ".\openssl.zip"
+      shell: powershell
+    - name: expand openssl
+      run: |
+        Expand-Archive -LiteralPath .\openssl.zip -DestinationPath .;
+        cd openssl_build
+        Add-Content ..\openssl_dir.txt $pwd.Path
+      shell: powershell
+    - name: check openssl folder
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        dir %OPENSSL_DIR%\include
+        dir %OPENSSL_DIR%\lib
+      shell: cmd
+    - name: config site
+      run:
+        cd pjlib/include/pj; cp config_site_test.h config_site.h; Add-Content config_site.h "#define PJ_HAS_SSL_SOCK 1"
+      shell: powershell
+    - name: check VsDevCmd.bat
+      run: |
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do dir "%%i\Common7\Tools\VsDevCmd.bat"
+      shell: cmd
+    - name: MSBuild
+      working-directory: .
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        set INCLUDE=%INCLUDE%;%OPENSSL_DIR%\include
+        set LIB=%LIB%;%OPENSSL_DIR%\lib
+        msbuild pjproject-vs14.sln /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: pjnath-test
+      run: |
+        $env:OPENSSL_DIR = Get-Content .\openssl_dir.txt
+        $env:PATH+=";$env:OPENSSL_DIR\bin"
+        cd pjnath/bin
+        Invoke-Expression "$env:CI_RUNNER ./pjnath-test-i386-Win32-vc14-Release.exe $env:CI_WIN_ARGS"
+      shell: powershell
+    - name: upload artifacts on failure
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}
+        path: artifacts
+
+  gnu-tls:
+    runs-on: windows-2022
+    name: GnuTLS / build only
+    steps:
+    - uses: actions/checkout@master
+    - name: Install Windows Debugging Tools
+      run: |
+        choco install windows-sdk-10-version-2004-windbg --yes --no-progress
+      shell: powershell
+    - name: install cirunner
+      run: |
+        git clone --depth 1 https://github.com/pjsip/cirunner.git
+        cirunner/installwindows.ps1
+    - name: get gnutls
+      run: Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/gnutls-3.5.17-win.zip" -Outfile ".\gnutls.zip"
+      shell: powershell
+    - name: expand gnutls
+      run: |
+        Expand-Archive -LiteralPath .\gnutls.zip -DestinationPath .; pwd
+        cd gnutls_build
+        Add-Content ..\gnutls_dir.txt $pwd.Path
+      shell: powershell
+    - name: check gnutls folder
+      run: |
+        set /P GNUTLS_DIR=<gnutls_dir.txt
+        dir "%GNUTLS_DIR%\include"
+        dir "%GNUTLS_DIR%\lib\"
+      shell: cmd
+    - name: config site
+      run: |
+        echo '#define PJ_TODO(x)' > pjlib/include/pj/config_site.h
+        Add-Content pjlib/include/pj/config_site.h "#define PJ_HAS_SSL_SOCK 1"
+        Add-Content pjlib/include/pj/config_site.h "#define PJ_SSL_SOCK_IMP PJ_SSL_SOCK_IMP_GNUTLS"
+      shell: powershell
+    - name: check VsDevCmd.bat
+      run: |
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do dir "%%i\Common7\Tools\VsDevCmd.bat"
+      shell: cmd
+    - name: MSBuild
+      working-directory: .
+      run: |
+        set /P GNUTLS_DIR=<gnutls_dir.txt
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        set INCLUDE=%INCLUDE%;%GNUTLS_DIR%\include
+        set LIB=%LIB%;%GNUTLS_DIR%\lib
+        msbuild pjproject-vs14.sln /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: upload artifacts on failure
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}
+        path: artifacts
+
+  vid-libvpx-schannel-1:
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.pjnath_pjmedia_deps == 'true'
+    runs-on: windows-2022
+    name: VPX+SChannel / pjlib,util,pjmedia,pjnath
+    env:
+      PYTHONUTF8: 1  # This forces Python to use UTF-8
+    steps:
+    - uses: actions/checkout@master
+    - name: Install Windows Debugging Tools
+      run: |
+        choco install windows-sdk-10-version-2004-windbg --yes --no-progress
+      shell: powershell
+    - name: install cirunner
+      run: |
+        git clone --depth 1 https://github.com/pjsip/cirunner.git
+        cirunner/installwindows.ps1
+    - name: get vpx
+      run: Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/vpx-1.12-win.zip" -Outfile "vpx.zip"
+      shell: powershell
+    - name: expand libvpx
+      run: |
+        Expand-Archive -LiteralPath .\vpx.zip -DestinationPath .; pwd
+        cd vpx_build
+        Add-Content ..\vpx_dir.txt $pwd.Path
+      shell: powershell
+    - name: check vpx folder
+      run: |
+        set /P VPX_DIR=<vpx_dir.txt
+        dir "%VPX_DIR%\include"
+        dir "%VPX_DIR%\lib"
+      shell: cmd
+    - name: get sdl
+      run: Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-2.26.2/SDL2-devel-2.26.2-VC.zip" -Outfile ".\sdl.zip"
+      shell: powershell
+    - name: expand sdl
+      run: |
+        Expand-Archive -LiteralPath .\sdl.zip -DestinationPath .\sdl_build\; pwd
+        cd sdl_build\SDL2-2.26.2
+        Add-Content ..\..\sdl_dir.txt $pwd.Path
+      shell: powershell
+    - name: check sdl folder
+      run: |
+        set /P SDL_DIR=<sdl_dir.txt
+        dir "%SDL_DIR%\include"
+        dir "%SDL_DIR%\lib\x86"
+      shell: cmd
+    - name: config site
+      run: |
+        cd pjlib/include/pj; cp config_site_test.h config_site.h
+        Add-Content config_site.h "#define PJ_HAS_SSL_SOCK 1"
+        Add-Content config_site.h "#define PJ_SSL_SOCK_IMP PJ_SSL_SOCK_IMP_SCHANNEL"
+        Add-Content config_site.h "#undef PJMEDIA_SRTP_HAS_DTLS"
+        Add-Content config_site.h "#define PJMEDIA_HAS_VIDEO 1"
+        Add-Content config_site.h "#define PJMEDIA_VIDEO_DEV_HAS_DSHOW 1"
+        Add-Content config_site.h "#define PJMEDIA_HAS_LIBYUV 1"
+        Add-Content config_site.h "#define PJMEDIA_VIDEO_DEV_HAS_SDL 1"
+        Add-Content config_site.h "#define PJMEDIA_HAS_VPX_CODEC 1"
+      shell: powershell
+    - name: check VsDevCmd.bat
+      run: |
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do dir "%%i\Common7\Tools\VsDevCmd.bat"
+      shell: cmd
+    - name: MSBuild
+      working-directory: .
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        set /P VPX_DIR=<vpx_dir.txt
+        set /P SDL_DIR=<sdl_dir.txt
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        set INCLUDE=%INCLUDE%;%OPENSSL_DIR%\include;%VPX_DIR%\include;%SDL_DIR%\include
+        set LIB=%LIB%;%OPENSSL_DIR%\lib;%VPX_DIR%\lib;%SDL_DIR%\lib\x86
+        msbuild pjproject-vs14.sln /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: build test tools cmp_wav
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        set /P VPX_DIR=<vpx_dir.txt
+        set /P SDL_DIR=<sdl_dir.txt
+        cd tests/pjsua/tools
+        set INCLUDE=%INCLUDE%;%OPENSSL_DIR%\include;%VPX_DIR%\include;%SDL_DIR%\include
+        set LIB=%LIB%;%VPX_DIR%\lib;%SDL_DIR%\lib\x86
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        msbuild cmp_wav.vcxproj /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: get test tool visqol
+      run: |
+        Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/visqol_win.zip" -OutFile ".\visqol_win.zip"
+        Expand-Archive -LiteralPath .\visqol_win.zip -DestinationPath tests\pjsua\tools
+      shell: powershell
+    - name: pjlib-test
+      run: |
+        $env:SDL_DIR = Get-Content .\sdl_dir.txt
+        $env:PATH+=";$env:SDL_DIR\lib\x86;"
+        cd pjlib/bin
+        Invoke-Expression "$env:CI_RUNNER ./pjlib-test-i386-Win32-vc14-Release.exe $env:CI_WIN_ARGS $env:CI_MODE"
+      shell: powershell
+    - name: pjlib-util-test
+      run: |
+        $env:SDL_DIR = Get-Content .\sdl_dir.txt
+        $env:PATH+=";$env:SDL_DIR\lib\x86;"
+        cd pjlib-util/bin
+        Invoke-Expression "$env:CI_RUNNER ./pjlib-util-test-i386-Win32-vc14-Release.exe $env:CI_WIN_ARGS"
+      shell: powershell
+    - name: pjmedia-test
+      run: |
+        $env:SDL_DIR = Get-Content .\sdl_dir.txt
+        $env:PATH+=";$env:SDL_DIR\lib\x86;"
+        cd pjmedia/bin
+        Invoke-Expression "$env:CI_RUNNER ./pjmedia-test-i386-Win32-vc14-Release.exe $env:CI_WIN_ARGS"
+      shell: powershell
+    - name: pjnath-test
+      run: |
+        $env:SDL_DIR = Get-Content .\sdl_dir.txt
+        $env:PATH+=";$env:SDL_DIR\lib\x86;"
+        cd pjnath/bin
+        Invoke-Expression "$env:CI_RUNNER ./pjnath-test-i386-Win32-vc14-Release.exe $env:CI_WIN_ARGS $env:CI_MODE"
+      shell: powershell
+    - name: upload artifacts on failure
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}
+        path: artifacts
+
+  vid-libvpx-schannel-2:
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.any_src == 'true'
+    runs-on: windows-2022
+    name: VPX+SChannel / pjsua
+    env:
+      PYTHONUTF8: 1  # This forces Python to use UTF-8
+    steps:
+    - uses: actions/checkout@master
+    - name: Install Windows Debugging Tools
+      run: |
+        choco install windows-sdk-10-version-2004-windbg --yes --no-progress
+      shell: powershell
+    - name: install cirunner
+      run: |
+        git clone --depth 1 https://github.com/pjsip/cirunner.git
+        cirunner/installwindows.ps1
+    - name: get vpx
+      run: Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/vpx-1.12-win.zip" -Outfile "vpx.zip"
+      shell: powershell
+    - name: expand libvpx
+      run: |
+        Expand-Archive -LiteralPath .\vpx.zip -DestinationPath .; pwd
+        cd vpx_build
+        Add-Content ..\vpx_dir.txt $pwd.Path
+      shell: powershell
+    - name: check vpx folder
+      run: |
+        set /P VPX_DIR=<vpx_dir.txt
+        dir "%VPX_DIR%\include"
+        dir "%VPX_DIR%\lib"
+      shell: cmd
+    - name: get sdl
+      run: Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-2.26.2/SDL2-devel-2.26.2-VC.zip" -Outfile ".\sdl.zip"
+      shell: powershell
+    - name: expand sdl
+      run: |
+        Expand-Archive -LiteralPath .\sdl.zip -DestinationPath .\sdl_build\; pwd
+        cd sdl_build\SDL2-2.26.2
+        Add-Content ..\..\sdl_dir.txt $pwd.Path
+      shell: powershell
+    - name: check sdl folder
+      run: |
+        set /P SDL_DIR=<sdl_dir.txt
+        dir "%SDL_DIR%\include"
+        dir "%SDL_DIR%\lib\x86"
+      shell: cmd
+    - name: install SIPp
+      run: |
+        Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/sipp-3.2-win.zip" -OutFile ".\sipp.zip"
+        Expand-Archive -LiteralPath .\sipp.zip -DestinationPath .
+        cd sipp
+        Add-Content ..\sipp_dir.txt $pwd.Path
+        cd ..
+      shell: powershell
+    - name: config site
+      run: |
+        cd pjlib/include/pj; cp config_site_test.h config_site.h
+        Add-Content config_site.h "#define PJ_HAS_SSL_SOCK 1"
+        Add-Content config_site.h "#define PJ_SSL_SOCK_IMP PJ_SSL_SOCK_IMP_SCHANNEL"
+        Add-Content config_site.h "#undef PJMEDIA_SRTP_HAS_DTLS"
+        Add-Content config_site.h "#define PJMEDIA_HAS_VIDEO 1"
+        Add-Content config_site.h "#define PJMEDIA_VIDEO_DEV_HAS_DSHOW 1"
+        Add-Content config_site.h "#define PJMEDIA_HAS_LIBYUV 1"
+        Add-Content config_site.h "#define PJMEDIA_VIDEO_DEV_HAS_SDL 1"
+        Add-Content config_site.h "#define PJMEDIA_HAS_VPX_CODEC 1"
+      shell: powershell
+    - name: check VsDevCmd.bat
+      run: |
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do dir "%%i\Common7\Tools\VsDevCmd.bat"
+      shell: cmd
+    - name: MSBuild
+      working-directory: .
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        set /P VPX_DIR=<vpx_dir.txt
+        set /P SDL_DIR=<sdl_dir.txt
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        set INCLUDE=%INCLUDE%;%OPENSSL_DIR%\include;%VPX_DIR%\include;%SDL_DIR%\include
+        set LIB=%LIB%;%OPENSSL_DIR%\lib;%VPX_DIR%\lib;%SDL_DIR%\lib\x86
+        msbuild pjproject-vs14.sln /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: build test tools cmp_wav
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        set /P VPX_DIR=<vpx_dir.txt
+        set /P SDL_DIR=<sdl_dir.txt
+        cd tests/pjsua/tools
+        set INCLUDE=%INCLUDE%;%OPENSSL_DIR%\include;%VPX_DIR%\include;%SDL_DIR%\include
+        set LIB=%LIB%;%VPX_DIR%\lib;%SDL_DIR%\lib\x86
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        msbuild cmp_wav.vcxproj /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: get test tool visqol
+      run: |
+        Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/visqol_win.zip" -OutFile ".\visqol_win.zip"
+        Expand-Archive -LiteralPath .\visqol_win.zip -DestinationPath tests\pjsua\tools
+      shell: powershell
+    - name: set up Python 3.10 for pjsua test
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.10'
+    - name: Install PESQ and Dependencies
+      run: |
+        python -m pip install --upgrade pip setuptools wheel
+        python -m pip install numpy cython
+        python -m pip install pesq scipy
+      shell: cmd
+    - name: python pjsua tests
+      run: |
+        $env:SDL_DIR = Get-Content .\sdl_dir.txt
+        $env:SIPP_DIR = Get-Content .\sipp_dir.txt
+        $env:PATH+=";$env:SDL_DIR\lib\x86;"
+        $env:PATH+=";$env:SIPP_DIR"
+        cd tests/pjsua
+        echo python runall.py
+      shell: powershell
+    - name: upload artifacts on failure
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}
+        path: artifacts
+
+  vid-libvpx-schannel-3:
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.pjsip_deps == 'true'
+    runs-on: windows-2022
+    name: VPX+SChannel / pjsip
+    steps:
+    - uses: actions/checkout@master
+    - name: Install Windows Debugging Tools
+      run: |
+        choco install windows-sdk-10-version-2004-windbg --yes --no-progress
+      shell: powershell
+    - name: install cirunner
+      run: |
+        git clone --depth 1 https://github.com/pjsip/cirunner.git
+        cirunner/installwindows.ps1
+    - name: get vpx
+      run: Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/vpx-1.12-win.zip" -Outfile "vpx.zip"
+      shell: powershell
+    - name: expand libvpx
+      run: |
+        Expand-Archive -LiteralPath .\vpx.zip -DestinationPath .; pwd
+        cd vpx_build
+        Add-Content ..\vpx_dir.txt $pwd.Path
+      shell: powershell
+    - name: check vpx folder
+      run: |
+        set /P VPX_DIR=<vpx_dir.txt
+        dir "%VPX_DIR%\include"
+        dir "%VPX_DIR%\lib"
+      shell: cmd
+    - name: get sdl
+      run: Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-2.26.2/SDL2-devel-2.26.2-VC.zip" -Outfile ".\sdl.zip"
+      shell: powershell
+    - name: expand sdl
+      run: |
+        Expand-Archive -LiteralPath .\sdl.zip -DestinationPath .\sdl_build\; pwd
+        cd sdl_build\SDL2-2.26.2
+        Add-Content ..\..\sdl_dir.txt $pwd.Path
+      shell: powershell
+    - name: check sdl folder
+      run: |
+        set /P SDL_DIR=<sdl_dir.txt
+        dir "%SDL_DIR%\include"
+        dir "%SDL_DIR%\lib\x86"
+      shell: cmd
+    - name: config site
+      run: |
+        cd pjlib/include/pj; cp config_site_test.h config_site.h
+        Add-Content config_site.h "#define PJ_HAS_SSL_SOCK 1"
+        Add-Content config_site.h "#define PJ_SSL_SOCK_IMP PJ_SSL_SOCK_IMP_SCHANNEL"
+        Add-Content config_site.h "#undef PJMEDIA_SRTP_HAS_DTLS"
+        Add-Content config_site.h "#define PJMEDIA_HAS_VIDEO 1"
+        Add-Content config_site.h "#define PJMEDIA_VIDEO_DEV_HAS_DSHOW 1"
+        Add-Content config_site.h "#define PJMEDIA_HAS_LIBYUV 1"
+        Add-Content config_site.h "#define PJMEDIA_VIDEO_DEV_HAS_SDL 1"
+        Add-Content config_site.h "#define PJMEDIA_HAS_VPX_CODEC 1"
+      shell: powershell
+    - name: check VsDevCmd.bat
+      run: |
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do dir "%%i\Common7\Tools\VsDevCmd.bat"
+      shell: cmd
+    - name: MSBuild
+      working-directory: .
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        set /P VPX_DIR=<vpx_dir.txt
+        set /P SDL_DIR=<sdl_dir.txt
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        set INCLUDE=%INCLUDE%;%OPENSSL_DIR%\include;%VPX_DIR%\include;%SDL_DIR%\include
+        set LIB=%LIB%;%OPENSSL_DIR%\lib;%VPX_DIR%\lib;%SDL_DIR%\lib\x86
+        msbuild pjproject-vs14.sln /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: pjsip-test
+      run: |
+        $env:SDL_DIR = Get-Content .\sdl_dir.txt
+        $env:PATH+=";$env:SDL_DIR\lib\x86;"
+        cd pjsip/bin
+        Invoke-Expression "$env:CI_RUNNER ./pjsip-test-i386-Win32-vc14-Release.exe $env:CI_MODE $env:CI_WIN_ARGS"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Invoke-Expression "$env:CI_RUNNER ./pjsua2-test-i386-Win32-vc14-Release.exe"
+      shell: powershell
+    - name: upload artifacts on failure
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}
+        path: artifacts
+
+  # Temporarily disabled due to ffmpeg library build issues
+  # build-win-vid-ffmpeg:
+  #   runs-on: windows-2022
+  #   name: FFMPEG / build only
+  #   steps:
+  #   - uses: actions/checkout@master
+  #   - name: Install Windows Debugging Tools
+  #     run: |
+  #       choco install windows-sdk-10-version-2004-windbg --yes --no-progress
+  #     shell: powershell
+  #   - name: install cirunner
+  #     run: |
+  #       git clone --depth 1 https://github.com/pjsip/cirunner.git
+  #       cirunner/installwindows.ps1
+  #   - name: get ffmpeg
+  #     run: Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/ffmpeg-5.1.2-win.zip" -Outfile "ffmpeg.zip"
+  #     shell: powershell
+  #   - name: expand ffmpeg
+  #     run: |
+  #       Expand-Archive -LiteralPath .\ffmpeg.zip -DestinationPath .; pwd
+  #       cd ffmpeg_build
+  #       Add-Content ..\ffmpeg_dir.txt $pwd.Path
+  #     shell: powershell
+  #   - name: check ffmpeg folder
+  #     run: |
+  #       set /P FFMPEG_DIR=<ffmpeg_dir.txt
+  #       dir "%FFMPEG_DIR%\include"
+  #       dir "%FFMPEG_DIR%\lib"
+  #     shell: cmd
+  #   - name: get sdl
+  #     run: Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-2.26.2/SDL2-devel-2.26.2-VC.zip" -Outfile ".\sdl.zip"
+  #     shell: powershell
+  #   - name: expand sdl
+  #     run: |
+  #       Expand-Archive -LiteralPath .\sdl.zip -DestinationPath .\sdl_build\; pwd
+  #       cd sdl_build\SDL2-2.26.2
+  #       Add-Content ..\..\sdl_dir.txt $pwd.Path
+  #     shell: powershell
+  #   - name: check sdl folder
+  #     run: |
+  #       set /P SDL_DIR=<sdl_dir.txt
+  #       dir "%SDL_DIR%\include\SDL"
+  #       dir "%SDL_DIR%\lib\x86"
+  #     shell: cmd
+  #   - name: config site
+  #     run: |
+  #       echo '#define PJ_TODO(x)' > pjlib/include/pj/config_site.h
+  #       Add-Content pjlib/include/pj/config_site.h "#define PJMEDIA_HAS_VIDEO 1"
+  #       Add-Content pjlib/include/pj/config_site.h "#define PJMEDIA_HAS_FFMPEG 1"
+  #       Add-Content pjlib/include/pj/config_site.h "#define PJMEDIA_HAS_FFMPEG_VID_CODEC 1"
+  #       Add-Content pjlib/include/pj/config_site.h "#define PJMEDIA_VIDEO_DEV_HAS_FFMPEG 1"
+  #       Add-Content pjlib/include/pj/config_site.h "#define PJMEDIA_VIDEO_DEV_HAS_SDL 1"
+  #     shell: powershell
+  #   - name: check VsDevCmd.bat
+  #     run: |
+  #       for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do dir "%%i\Common7\Tools\VsDevCmd.bat"
+  #     shell: cmd
+  #   - name: MSBuild
+  #     working-directory: .
+  #     run: |
+  #       set /P FFMPEG_DIR=<ffmpeg_dir.txt        
+  #       set /P SDL_DIR=<sdl_dir.txt
+  #       for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+  #       set INCLUDE=%INCLUDE%;%FFMPEG_DIR%\include;%SDL_DIR%\include
+  #       set LIB=%LIB%;%FFMPEG_DIR%\lib;%SDL_DIR%\lib\x86
+  #       msbuild pjproject-vs14.sln /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+  #     shell: cmd
+  #   - name: upload artifacts on failure
+  #     if: ${{ failure() }}
+  #     uses: actions/upload-artifact@v6
+  #     with:
+  #       name: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}
+  #       path: artifacts
+
+  iocp:
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.pjlib_deps == 'true'
+    runs-on: windows-2022
+    name: IOCP / pjlib
+    steps:
+    - uses: actions/checkout@master
+    - name: config site
+      run:
+        cd pjlib/include/pj; cp config_site_test.h config_site.h; Add-Content config_site.h "#define PJ_IOQUEUE_IMP PJ_IOQUEUE_IMP_IOCP"
+      shell: powershell
+    - name: check VsDevCmd.bat
+      run: |
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do dir "%%i\Common7\Tools\VsDevCmd.bat"
+      shell: cmd
+    - name: MSBuild
+      working-directory: .
+      run: |
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        msbuild pjproject-vs14.sln /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: verify ioqueue type is iocp
+      run: |
+        cd pjlib/bin
+        pjlib-test-i386-Win32-vc14-Release.exe -c -L | findstr /C:"ioqueue type" | findstr iocp
+      shell: cmd
+    - name: pjlib-test
+      run: |
+        cd pjlib/bin
+        $args = $env:CI_WIN_ARGS -split ' '
+        ./pjlib-test-i386-Win32-vc14-Release.exe $args $env:CI_MODE
+      shell: powershell
+    - name: upload artifacts on failure
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}
+        path: artifacts
+
+  iocp-cb-with-lock:
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.any_src == 'true'
+    runs-on: windows-2022
+    name: iocp-cb-with-lock / pjlib,pjsua
+    env:
+      PYTHONUTF8: 1  # This forces Python to use UTF-8
+    steps:
+    - uses: actions/checkout@master
+    - name: Install Windows Debugging Tools
+      run: |
+        choco install windows-sdk-10-version-2004-windbg --yes --no-progress
+      shell: powershell
+    - name: install cirunner
+      run: |
+        git clone --depth 1 https://github.com/pjsip/cirunner.git
+        cirunner/installwindows.ps1
+    - name: config site
+      run: |
+        cd pjlib/include/pj; cp config_site_test.h config_site.h
+        Add-Content config_site.h "#define PJ_HAS_SSL_SOCK 1"
+        Add-Content config_site.h "#define PJ_IOQUEUE_CALLBACK_NO_LOCK 0"
+        Add-Content config_site.h "#define PJ_IOQUEUE_IMP PJ_IOQUEUE_IMP_IOCP"
+      shell: powershell
+    - name: get openssl
+      run: Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/openssl-1.1.1s-win.zip" -OutFile ".\openssl.zip"
+      shell: powershell
+    - name: expand openssl
+      run: |
+        Expand-Archive -LiteralPath .\openssl.zip -DestinationPath .; pwd
+        cd openssl_build
+        Add-Content ..\openssl_dir.txt $pwd.Path
+      shell: powershell
+    - name: check openssl folder
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        dir "%OPENSSL_DIR%\include"
+        dir "%OPENSSL_DIR%\lib"
+      shell: cmd
+    - name: install SIPp
+      run: |
+        Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/sipp-3.2-win.zip" -OutFile ".\sipp.zip"
+        Expand-Archive -LiteralPath .\sipp.zip -DestinationPath .
+        cd sipp
+        Add-Content ..\sipp_dir.txt $pwd.Path
+        cd ..
+      shell: powershell
+    - name: check VsDevCmd.bat
+      run: |
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do dir "%%i\Common7\Tools\VsDevCmd.bat"
+      shell: cmd
+    - name: MSBuild
+      working-directory: .
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        set INCLUDE=%INCLUDE%;%OPENSSL_DIR%\include
+        set LIB=%LIB%;%OPENSSL_DIR%\lib
+        msbuild pjproject-vs14.sln /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: pjlib-test
+      run: |
+        $env:OPENSSL_DIR = Get-Content .\openssl_dir.txt
+        $env:PATH+=";$env:OPENSSL_DIR\bin"
+        cd pjlib/bin
+        Invoke-Expression "$env:CI_RUNNER ./pjlib-test-i386-Win32-vc14-Release.exe $env:CI_MODE $env:CI_WIN_ARGS udp_ioqueue_test tcp_ioqueue_test ioqueue_stress_test udp_ioqueue_unreg_test ioqueue_perf_test0 ioqueue_perf_test1 activesock_test ssl_sock_test iocp_unregister_test"
+      shell: powershell
+    - name: pjsip-test
+      run: |
+        $env:OPENSSL_DIR = Get-Content .\openssl_dir.txt
+        $env:PATH+=";$env:OPENSSL_DIR\bin"
+        cd pjsip/bin
+        Invoke-Expression "$env:CI_RUNNER ./pjsip-test-i386-Win32-vc14-Release.exe $env:CI_MODE $env:CI_WIN_ARGS resolve_test inv_offer_answer_test transport_udp_test transport_tcp_test regc_test tsx_destroy_test"
+      shell: powershell
+    - name: build test tools cmp_wav
+      run: |
+        set /P OPENSSL_DIR=<openssl_dir.txt
+        cd tests/pjsua/tools
+        set INCLUDE=%INCLUDE%;%OPENSSL_DIR%\include
+        set LIB=%LIB%;%OPENSSL_DIR%\lib
+        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\Common7\Tools\VsDevCmd.bat"
+        msbuild cmp_wav.vcxproj /p:PlatformToolset=v143 /p:Configuration=Release /p:Platform=win32 /p:UseEnv=true
+      shell: cmd
+    - name: get test tool visqol
+      run: |
+        Invoke-WebRequest -Uri "https://github.com/pjsip/third_party_libs/raw/main/visqol_win.zip" -OutFile ".\visqol_win.zip"
+        Expand-Archive -LiteralPath .\visqol_win.zip -DestinationPath tests\pjsua\tools
+      shell: powershell
+    - name: set up Python 3.10 for pjsua test
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.10'
+    - name: Install PESQ and Dependencies
+      run: |
+        python -m pip install --upgrade pip setuptools wheel
+        python -m pip install numpy cython
+        python -m pip install pesq scipy
+      shell: cmd
+    - name: python pjsua tests
+      run: |
+        $env:OPENSSL_DIR = Get-Content .\openssl_dir.txt
+        $env:SIPP_DIR = Get-Content .\sipp_dir.txt
+        $env:PATH+=";$env:OPENSSL_DIR\bin"
+        $env:PATH+=";$env:SIPP_DIR"
+        cd tests/pjsua
+        echo python runall.py
+      shell: powershell
+    - name: upload artifacts on failure
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}
+        path: artifacts
+
+  cmake-build:
+    runs-on: windows-2022
+    name: CMake / ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            options: ''
+            expect: ''
+            tests: sock_test udp_ioqueue_test
+          - name: IOCP, schannel, WASAPI, DShow, AKA
+            options: >-
+              -DPJLIB_WITH_IOQUEUE=iocp -DPJLIB_WITH_SSL=schannel
+              -DPJMEDIA_WITH_AUDIODEV_WASAPI=ON
+              -DPJMEDIA_WITH_VIDEODEV_DSHOW=ON
+              -DPJSIP_WITH_DIGEST_AKA_AUTH=ON
+            expect: >-
+              PJLIB_WITH_IOQUEUE=iocp PJLIB_WITH_SSL=schannel
+              PJMEDIA_WITH_AUDIODEV_WASAPI=ON
+              PJMEDIA_WITH_VIDEODEV_DSHOW=ON
+              PJSIP_WITH_DIGEST_AKA_AUTH=ON
+            tests: sock_test udp_ioqueue_test iocp_unregister_test ssl_sock_test
+    env:
+      # Strawberry Perl and MSYS2 ship mingw builds of OpenSSL and other
+      # packages, which must not be picked up by an MSVC build.
+      PJ_IGNORE_PREFIX: C:/Strawberry/c;C:/msys64/mingw64;C:/msys64/usr
+    steps:
+    - uses: actions/checkout@v5
+    - name: configure
+      run: >-
+        cmake -B build -G "Visual Studio 17 2022" -A x64
+        "-DCMAKE_IGNORE_PREFIX_PATH=$env:PJ_IGNORE_PREFIX"
+        ${{ matrix.options }}
+    - name: check options
+      # A backend whose dependency is not found is switched off and the build
+      # then passes without it, so assert the requested ones survived.
+      if: matrix.expect != ''
+      run: |
+        $cache = cmake -LA -N build
+        $failed = $false
+        foreach ($e in "${{ matrix.expect }}".Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
+          $name, $want = $e.Split('=')
+          $m = $cache | Select-String "^${name}:[^=]*=(.*)$"
+          $got = if ($m) { $m.Matches[0].Groups[1].Value } else { '' }
+          if ($got -ne $want) {
+            Write-Host "::error::$name is '$got', expected '$want'"
+            $failed = $true
+          } else {
+            Write-Host "$name=$got"
+          }
+        }
+        if ($failed) { exit 1 }
+    - name: OpenSSL runtime
+      # The runner's OpenSSL is used whenever found (by pjlib, or by srtp for
+      # AES-GCM), and its DLLs are needed to run anything linked to it.
+      run: |
+        $m = cmake -LA -N build | Select-String '^OPENSSL_INCLUDE_DIR:PATH=(.+)$'
+        if ($m) {
+          $bin = Join-Path (Split-Path $m.Matches[0].Groups[1].Value) bin
+          if (Test-Path $bin) {
+            Write-Host "OpenSSL: $bin"
+            Add-Content $env:GITHUB_PATH $bin
+          }
+        }
+    - name: build Debug
+      run: cmake --build build --config Debug --parallel
+    - name: build Release
+      run: cmake --build build --config Release --parallel
+    - name: pjlib-test
+      # Run from pjlib/bin, as the SSL tests load certificates from ../build/
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        New-Item -ItemType Directory -Force pjlib/bin | Out-Null
+        cd pjlib/bin
+        ../../build/pjlib/bin/pjlib-test-Release.exe --ci-mode ${{ matrix.tests }}
+    - name: install
+      run: cmake --install build --config Release --prefix "${{ runner.temp }}/pj-install"
+    - name: check install layout
+      run: |
+        $p = "${{ runner.temp }}/pj-install"
+        foreach ($f in "lib/libpj-Release.lib", "lib/pkgconfig/libpjproject.pc") {
+          if (-not (Test-Path "$p/$f")) { Write-Host "::error::$f missing"; exit 1 }
+        }
+        if (Test-Path "$p/bin/libpj-Release.lib") { Write-Host "::error::library in bin/"; exit 1 }
+    - name: test find_package
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        cmake -B build-consumer tests/cmake -G "Visual Studio 17 2022" -A x64 `
+          "-DCMAKE_PREFIX_PATH=${{ runner.temp }}/pj-install" `
+          "-DCMAKE_IGNORE_PREFIX_PATH=$env:PJ_IGNORE_PREFIX"
+        cmake --build build-consumer --config Release
+        ./build-consumer/Release/test_consumer.exe
+        ./build-consumer/Release/test_consumer2.exe
+
+  # One optional audio codec (Opus) and one video codec (libvpx), from
+  # vcpkg, found through <Pkg>_ROOT. A library that is not found is dropped
+  # without failing the configure, so assert both were used. The consumers
+  # get only the pjproject install: its package must find both where the
+  # build did. vcpkg's vpx.lib is built with /GL, which makes every Release
+  # program linking pjmedia relink with /LTCG, so this is not part of the
+  # ungated cmake-build.
+  cmake-opus-vpx:
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.cmake == 'true'
+    runs-on: windows-2022
+    name: CMake / Opus + VPX from <Pkg>_ROOT
+    env:
+      # as in cmake-build
+      PJ_IGNORE_PREFIX: C:/Strawberry/c;C:/msys64/mingw64;C:/msys64/usr
+    steps:
+    - uses: actions/checkout@v5
+    - name: vcpkg paths
+      id: vcpkg
+      run: |
+        $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\', '/'
+        $cache = "${{ runner.temp }}/vcpkg-cache" -replace '\\', '/'
+        New-Item -ItemType Directory -Force $cache | Out-Null
+        Add-Content $env:GITHUB_ENV "VCPKG_PREFIX=$prefix"
+        Add-Content $env:GITHUB_ENV "VCPKG_DEFAULT_BINARY_CACHE=$cache"
+        Add-Content $env:GITHUB_OUTPUT "image=$env:ImageVersion"
+    - name: cache vcpkg packages
+      # vcpkg's binary cache: packages are named by an ABI hash, so a stale
+      # entry is only a miss. The runner image updates vcpkg's ports.
+      uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}/vcpkg-cache
+        key: vcpkg-x64-windows-opus-libvpx-${{ steps.vcpkg.outputs.image }}
+        restore-keys: vcpkg-x64-windows-opus-libvpx-
+    - name: install dependencies
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        & "$env:VCPKG_INSTALLATION_ROOT/vcpkg" install opus libvpx --triplet x64-windows
+    - name: configure
+      run: >-
+        cmake -B build -G "Visual Studio 17 2022" -A x64
+        "-DCMAKE_IGNORE_PREFIX_PATH=$env:PJ_IGNORE_PREFIX"
+        "-DOPUS_ROOT=$env:VCPKG_PREFIX" "-DVPX_ROOT=$env:VCPKG_PREFIX"
+    - name: check the roots
+      # both codecs on, the library and the headers from vcpkg
+      run: |
+        $cache = Get-Content build/CMakeCache.txt
+        foreach ($p in 'OPUS', 'VPX') {
+          if (-not ($cache -ccontains "PJMEDIA_WITH_${p}_CODEC:BOOL=ON")) {
+            Write-Host "::error::PJMEDIA_WITH_${p}_CODEC is not ON"
+            exit 1
+          }
+          foreach ($v in 'LIBRARY', 'INCLUDE_DIR') {
+            $line = $cache -match "^${p}_${v}:"
+            Write-Host $line
+            if (-not ($line -like "*=$env:VCPKG_PREFIX/*")) {
+              Write-Host "::error::${p}_$v is not from $env:VCPKG_PREFIX"
+              exit 1
+            }
+          }
+        }
+    - name: OpenSSL runtime
+      # as in cmake-build
+      run: |
+        $m = cmake -LA -N build | Select-String '^OPENSSL_INCLUDE_DIR:PATH=(.+)$'
+        if ($m) {
+          $bin = Join-Path (Split-Path $m.Matches[0].Groups[1].Value) bin
+          if (Test-Path $bin) {
+            Write-Host "OpenSSL: $bin"
+            Add-Content $env:GITHUB_PATH $bin
+          }
+        }
+    - name: build
+      run: cmake --build build --config Release --parallel
+    - name: install
+      run: cmake --install build --config Release --prefix "${{ runner.temp }}/pj-install"
+    - name: test find_package
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        cmake -B build-consumer tests/cmake -G "Visual Studio 17 2022" -A x64 `
+          "-DCMAKE_PREFIX_PATH=${{ runner.temp }}/pj-install" `
+          "-DCMAKE_IGNORE_PREFIX_PATH=$env:PJ_IGNORE_PREFIX"
+        cmake --build build-consumer --config Release
+        $env:PATH = "$env:VCPKG_PREFIX/bin;$env:PATH"
+        ./build-consumer/Release/test_consumer.exe
+        ./build-consumer/Release/test_consumer2.exe
+
+  # MinGW-w64 GCC with the UCRT runtime, from MSYS2, and MSYS2's OpenSSL.
+  # No other job builds with MinGW.
+  cmake-mingw:
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.cmake == 'true'
+    runs-on: windows-2022
+    name: CMake / MinGW UCRT64
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+    - uses: actions/checkout@v5
+    - uses: msys2/setup-msys2@v2
+      with:
+        msystem: UCRT64
+        release: false
+        install: >-
+          mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake
+          mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-pkgconf
+          mingw-w64-ucrt-x86_64-openssl
+    - name: config site
+      run: echo -e "#define PJ_TODO(x)\n" > pjlib/include/pj/config_site.h
+    - name: configure
+      run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+    - name: build
+      run: cmake --build build
+    - name: pjlib-test
+      # as in cmake-build; the SSL test certificates are found from pjlib/build
+      run: |
+        cd pjlib/build
+        ../../build/pjlib/bin/pjlib-test --ci-mode sock_test udp_ioqueue_test ssl_sock_test
+    - name: install
+      run: cmake --install build --prefix "$(cygpath -m '${{ runner.temp }}')/pj-install"
+    - name: test find_package
+      run: |
+        prefix="$(cygpath -m '${{ runner.temp }}')/pj-install"
+        cmake -B build-consumer tests/cmake -G Ninja \
+          -DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_BUILD_TYPE=Release
+        cmake --build build-consumer --verbose
+        ./build-consumer/test_consumer
+        ./build-consumer/test_consumer2
+    - name: test pkg-config
+      run: |
+        export PKG_CONFIG_PATH="$(cygpath -m '${{ runner.temp }}')/pj-install/lib/pkgconfig"
+        cat "$PKG_CONFIG_PATH/libpjproject.pc"
+        gcc tests/cmake/test_consumer.c -o pc_consumer \
+          $(pkg-config --static --cflags --libs libpjproject)
+        ./pc_consumer
+
+  # A 32-bit (Win32) build, for CMake's 32-bit x86 branches that no other
+  # job takes: the architecture detected as i386, WebRTC's SSE2 sources
+  # built with /arch:SSE2, and os_auto.h without PJ_WIN64 and with 4-byte
+  # pool alignment. The MSVC project jobs build Win32 without CMake and run
+  # its tests.
+  cmake-win32:
+    needs: [detect-changes]
+    if: github.event_name != 'pull_request' || needs.detect-changes.outputs.cmake == 'true'
+    runs-on: windows-2022
+    name: CMake / Win32
+    env:
+      # as in cmake-build
+      PJ_IGNORE_PREFIX: C:/Strawberry/c;C:/msys64/mingw64;C:/msys64/usr
+    steps:
+    - uses: actions/checkout@v5
+    - name: configure
+      run: >-
+        cmake -B build -G "Visual Studio 17 2022" -A Win32
+        "-DCMAKE_IGNORE_PREFIX_PATH=$env:PJ_IGNORE_PREFIX"
+    - name: check 32-bit configuration
+      run: |
+        $failed = $false
+        $cache = Get-Content build/CMakeCache.txt
+        foreach ($e in '_pj_detected_arch:INTERNAL=i386',
+                       '_pj_detected_simd_ext_flags:INTERNAL=/arch:SSE2',
+                       'PJMEDIA_WITH_WEBRTC_AEC:BOOL=ON') {
+          $name = $e.Split(':')[0]
+          if ($cache -ccontains $e) { Write-Host $e; continue }
+          Write-Host "::error::expected $e, got: $($cache -match "^${name}:")"
+          $failed = $true
+        }
+        $h = Get-Content build/pjlib/include/pj/compat/os_auto.h
+        foreach ($e in '/* #undef PJ_WIN64 */', '#define PJ_POOL_ALIGNMENT 4') {
+          if ($h -ccontains $e) { Write-Host $e; continue }
+          Write-Host "::error::os_auto.h has no '$e'"
+          $failed = $true
+        }
+        if ($failed) { exit 1 }
+    - name: build
+      run: cmake --build build --config Release --parallel
+    - name: install
+      run: cmake --install build --config Release --prefix "${{ runner.temp }}/pj-install"
+    - name: test find_package
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        cmake -B build-consumer tests/cmake -G "Visual Studio 17 2022" -A Win32 `
+          "-DCMAKE_PREFIX_PATH=${{ runner.temp }}/pj-install" `
+          "-DCMAKE_IGNORE_PREFIX_PATH=$env:PJ_IGNORE_PREFIX"
+        cmake --build build-consumer --config Release
+        ./build-consumer/Release/test_consumer.exe
+        ./build-consumer/Release/test_consumer2.exe
