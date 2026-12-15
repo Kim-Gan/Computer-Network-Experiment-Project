@@ -1,7 +1,7 @@
 # Computer-Network-Experiment-Project
 ## LabLink 局域网音视频实验
 
-当前 SipLab 工程包含 PJSIP 2.18 和 CMake 构建入口。Qt 客户端与 FreeSWITCH 配置待开发。
+当前 Computer-Network-Experiment-Project 工程包含 PJSIP 2.18 和 CMake 构建入口。Qt 客户端与 FreeSWITCH 配置待开发。
 
 ### Windows 语音构建
 
