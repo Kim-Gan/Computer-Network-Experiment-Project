@@ -1,32 +1,33 @@
+#include "ui_VideoWindow.h"
 #include "VideoWindow.h"
 #include <QtWidgets>
 
 VideoWindow::VideoWindow(QWidget *owner) : QDialog(owner) {
-    setWindowTitle("LabLink  /  模拟视频");
-    resize(680, 460);
-    setStyleSheet("QDialog{background:#101c32} QLabel{color:white;background:#223653;border-radius:14px}");
-    auto layout = new QVBoxLayout(this);
-    layout->setContentsMargins(20,20,20,20);
-    auto stage = new QGridLayout;
-    remote = new QLabel;
-    remote->setAlignment(Qt::AlignCenter);
-    remote->setStyleSheet("font-size:22px");
-    stage->addWidget(remote,0,0);
-    preview = new QLabel;
-    preview->setAlignment(Qt::AlignCenter);
-    preview->setStyleSheet("background:#365877;border:2px solid #7294af;border-radius:12px");
-    preview->setFixedSize(170,104);
-    stage->addWidget(preview,0,0,Qt::AlignRight | Qt::AlignBottom);
-    layout->addLayout(stage,1);
-    auto row = new QHBoxLayout;
-    camera = new QPushButton("模拟摄像头");
-    camera->setCheckable(true);
-    camera->setAutoDefault(false);
-    auto hang = new QPushButton("挂断");
-    hang->setObjectName("end");
-    row->addWidget(camera);
-    row->addWidget(hang);
-    layout->addLayout(row);
+    Ui::VideoWindow ui;
+    ui.setupUi(this);
+    remote = ui.remote;
+    preview = ui.preview;
+    camera = ui.camera;
+    auto hang = ui.hangButton;
+    for (auto button : {camera, hang, ui.micButton, ui.speakerButton})
+        button->setIcon(QIcon(":/icons/" + button->objectName() + ".svg"));
+    auto audioControl = [this](QPushButton *button, QString enabled, QString muted){
+        button->setToolTip("仅模拟开关，不操作实际音频设备");
+        connect(button,&QPushButton::toggled,this,[=](bool off){
+            button->setText(off ? muted : enabled);
+        });
+    };
+    audioControl(ui.micButton,"麦克风","已静音");
+    audioControl(ui.speakerButton,"扬声器","已关闭");
+    auto timer = new QTimer(this);
+    connect(timer,&QTimer::timeout,this,[label=ui.duration, timer]() mutable {
+
+        auto seconds = timer->property("clock").toLongLong() + 1;
+        timer->setProperty("clock",seconds);
+        label->setText(QString("%1:%2").arg(seconds/60,2,10,QChar('0')).arg(seconds%60,2,10,QChar('0')));
+    });
+    timer->setObjectName("callTimer");
+    connect(this,&QDialog::finished,timer,&QTimer::stop);
     connect(hang,&QPushButton::clicked,this,&QDialog::reject);
     connect(camera,&QPushButton::toggled,this,[this](bool on){
         camera->setText(on ? "关闭摄像头" : "开启摄像头");
@@ -36,5 +37,11 @@ VideoWindow::VideoWindow(QWidget *owner) : QDialog(owner) {
 void VideoWindow::start(QString number) {
     remote->setText("分机 " + number + "\n远端模拟画面");
     camera->setChecked(true);
+    for (auto id : {"micButton","speakerButton"})
+        findChild<QPushButton *>(id)->setChecked(false);
+    findChild<QLabel *>("duration")->setText("00:00");
+    auto timer = findChild<QTimer *>("callTimer");
+    timer->setProperty("clock",0);
+    timer->start(1000);
     show();
 }

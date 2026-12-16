@@ -1,0 +1,19 @@
+QWidget#MainWindow {background:white}
+QFrame#side {background:#f2f6fa;border-right:1px solid #dde6ee}
+QLabel#brand {font-size:26px;font-weight:700;color:#175abb}
+QLabel#heading,QLabel#contactName {font-size:25px;font-weight:600}
+QLabel#countLabel,QLabel#accountLabel,QLabel#numberCaption,QLabel#status,QLabel#responseCaption {font-size:13px;color:#526980}
+QLineEdit,QComboBox {background:white;border:1px solid #cfdae6;border-radius:9px;padding:10px}
+QLineEdit:focus {border:1px solid #2563da}
+QLineEdit#dial {font-size:24px;letter-spacing:3px}
+QListWidget {background:transparent;border:none;outline:none}
+QListWidget::item {border-radius:9px;padding-left:10px}
+QListWidget::item:hover {background:#e5edf6}
+QListWidget::item:selected {background:#dceaff;color:#144ea7}
+QLabel#badge {background:#fff3da;color:#865108;border-radius:12px;padding:5px 12px;font-size:13px}
+
+#navigation {background:#142b49}
+#profileButton {background:#3973cf;border-radius:26px;padding:0;font-size:19px}
+#navigation QToolButton {border:0;color:white;font-size:12px;border-radius:10px;padding:0}
+#navigation QToolButton:hover {background:#24446a}
+#navigation QToolButton:checked {background:#2864c4}

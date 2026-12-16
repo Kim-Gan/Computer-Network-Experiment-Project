@@ -1,0 +1,12 @@
+QDialog#VideoWindow {background:#101c32}
+QDialog#VideoWindow QLabel {color:white}
+QFrame#remoteVideoWidget {background:#223653;border-radius:14px}
+QLabel#remote {font-size:22px}
+QFrame#localVideoWidget {background:#365877;border:2px solid #7294af;border-radius:12px}
+
+#VideoWindow QPushButton {background:#304663;border-radius:24px;padding:4px}
+#VideoWindow QPushButton:hover {background:#425c80}
+#VideoWindow QPushButton:checked {background:#855329}
+#VideoWindow QPushButton#hangButton {background:#db394d}
+#VideoWindow QPushButton#camera {border-radius:10px;padding:8px 12px;margin-left:16px}
+#VideoWindow QLabel#duration {font-weight:bold;color:#a9d4ff}

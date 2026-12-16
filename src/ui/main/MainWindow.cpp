@@ -1,53 +1,123 @@
+#include "ui_MainWindow.h"
 #include "MainWindow.h"
 #include "ui/video/VideoWindow.h"
 #include <QtWidgets>
 
 MainWindow::MainWindow() {
-    setWindowTitle("LabLink · 拨号");
-    resize(470,460);
-    setStyleSheet(R"(
-        QWidget {font: 15px 'Microsoft YaHei UI';color:#18314b}
-        QWidget#home {background:#f3f7fb}
-        QLabel#title {font-size:30px;font-weight:bold;color:#124388}
-        QLabel#hint {color:#516982}
-        QLineEdit,QComboBox {background:white;padding:10px;border:1px solid #ccd9e6;border-radius:8px}
-        QLineEdit {font-size:27px;letter-spacing:3px}
-        QPushButton {background:#1461bb;color:white;border-radius:9px;padding:13px;font-weight:bold}
-        QPushButton:hover {background:#104e96}
-        QPushButton:disabled {background:#adbdce}
-        QPushButton#end {background:#c43345}
-    )");
-    setObjectName("home");
-    auto layout = new QVBoxLayout(this);
-    layout->setContentsMargins(34,28,34,30);
-    layout->setSpacing(12);
-    auto title = new QLabel("LabLink");
-    title->setObjectName("title");
-    layout->addWidget(title);
-    auto hint = new QLabel("本地模拟  /  未连接 SIP 服务器");
-    hint->setObjectName("hint");
-    layout->addWidget(hint);
-    layout->addSpacing(12);
-    layout->addWidget(new QLabel("分机号码"));
-    number = new QLineEdit;
-    number->setPlaceholderText("例如 1002");
-    layout->addWidget(number);
-    layout->addWidget(new QLabel("模拟对方响应"));
-    result = new QComboBox;
-    result->addItems({"自动接听","拒接","无人接听（5 秒）"});
-    layout->addWidget(result);
-    status = new QLabel("等待拨号");
-    layout->addWidget(status);
-    auto row = new QHBoxLayout;
-    audio = new QPushButton("语音呼叫");
-    dialVideo = new QPushButton("视频呼叫");
-    row->addWidget(audio);
-    row->addWidget(dialVideo);
-    layout->addLayout(row);
-    cancel = new QPushButton;
-    cancel->setObjectName("end");
-    layout->addWidget(cancel);
+    Ui::MainWindow ui;
+    ui.setupUi(this);
+    QString styles;
+    for (auto path : {":/styles/common.qss", ":/styles/main.qss", ":/styles/video.qss"}) {
+        QFile file(path);
+        if (file.open(QIODevice::ReadOnly)) styles += QString::fromUtf8(file.readAll());
+    }
+    setStyleSheet(styles);
+    number = ui.dial;
+    audio = ui.voice;
+    dialVideo = ui.videoCallButton;
+    cancel = ui.cancelButton;
     cancel->hide();
+    result = ui.response;
+    status = ui.status;
+    auto side = ui.side;
+    auto clear = ui.clearButton;
+    auto list = ui.members;
+    auto search = ui.searchEdit;
+    auto count = ui.countLabel;
+    auto avatar = ui.avatar;
+    auto name = ui.contactName;
+
+    auto portrait = [](QString initial, QColor color){
+        QPixmap pix(192,192);
+        pix.fill(Qt::transparent);
+        QPainter p(&pix);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        p.drawEllipse(pix.rect());
+        p.setPen(Qt::white);
+        QFont f("Microsoft YaHei UI");
+        f.setPixelSize(78);
+        p.setFont(f);
+        p.drawText(pix.rect(),Qt::AlignCenter,initial);
+        return pix;
+    };
+    QStringList names{"林晓","陈宇航","周宁","苏雨桐","何川"};
+    QStringList colors{"#4267bc","#168478","#8655a5","#bc614c","#397991"};
+    for (int i=0;i<names.size();++i) {
+        auto ext = QString::number(1002+i);
+        auto item = new QListWidgetItem(QIcon(portrait(names[i].left(1),QColor(colors[i]))),
+                                        "  "+names[i]+"    "+ext,list);
+        item->setData(Qt::UserRole,ext);
+        item->setSizeHint({240,60});
+    }
+    connect(search,&QLineEdit::textChanged,this,[=](QString query){
+        int matches = 0;
+        for(int i=0;i<list->count();++i){
+            auto item = list->item(i);
+            item->setHidden(!item->text().contains(query.trimmed()));
+            if (!item->isHidden()) ++matches;
+        }
+        count->setText(matches ? QString("实验室成员  ·  %1").arg(matches) : "未找到匹配成员");
+    });
+    connect(list,&QListWidget::itemClicked,this,[this](QListWidgetItem *item){
+        number->setText(item->data(Qt::UserRole).toString());
+    });
+    connect(clear,&QPushButton::clicked,this,[this]{number->clear(); number->setFocus();});
+    auto refresh = [=](QString target){
+        int match = -1;
+        for(int i=0;i<list->count();++i)
+            if(list->item(i)->data(Qt::UserRole).toString()==target.trimmed()) match=i;
+        list->setCurrentRow(match);
+        name->setText(match<0 ? "手动拨号" : names[match]);
+        auto pix = match<0 ? portrait("#",QColor("#647995")) : list->item(match)->icon().pixmap(192);
+        avatar->setPixmap(pix.scaled(88,88,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        status->setText("等待拨号");
+    };
+    connect(number,&QLineEdit::textChanged,this,refresh);
+    refresh("");
+    connect(&call,&MockCall::changed,this,[this,side,clear](QString){
+        side->setEnabled(call.state==MockCall::Idle);
+        clear->setEnabled(call.state==MockCall::Idle);
+    });
+
+    for (auto button : {ui.contactsNav, ui.dialNav, ui.recentNav}) {
+        button->setIcon(QIcon(":/icons/" + button->objectName() + ".svg"));
+    }
+    ui.profileButton->setToolTip("个人信息 · 分机 1001");
+    connect(ui.profileButton,&QPushButton::clicked,this,[this]{
+        QMessageBox::information(this,"个人信息","我的账号   1001\n计算机网络实验室\n本地模拟 · 未注册 SIP");
+    });
+    auto contacts = ui.contactsNav;
+    contacts->setCheckable(true);
+    contacts->setChecked(true);
+    connect(contacts,&QToolButton::clicked,this,[=]{
+        contacts->setChecked(true);
+        search->clear();
+        search->setFocus();
+    });
+    connect(ui.dialNav,&QToolButton::clicked,this,[this]{
+        number->clear();
+        number->setFocus();
+    });
+    auto history = new QListWidget(this);
+    history->setWindowFlag(Qt::Window);
+    history->setWindowTitle("模拟通话记录 · 本次运行");
+    history->resize(410,340);
+    connect(ui.recentNav,&QToolButton::clicked,this,[this,history]{
+        if (!history->count()) {
+            QMessageBox::information(this,"通话记录","本次运行暂无模拟通话");
+            return;
+        }
+        history->show();
+        history->raise();
+    });
+    connect(&call,&MockCall::changed,this,[this,history,nav=ui.navigation](QString state){
+        nav->setEnabled(call.state==MockCall::Idle);
+        if (call.state==MockCall::Idle)
+            history->insertItem(0,QTime::currentTime().toString("HH:mm:ss  ") + call.number
+                + (call.video ? "   视频   " : "   语音   ") + state);
+    });
     video = new VideoWindow(this);
     auto dial = [this](bool camera){
         auto target = number->text().trimmed();
@@ -55,6 +125,7 @@ MainWindow::MainWindow() {
             status->setText("请输入 1 至 12 位数字分机号");
             return;
         }
+        if (target == "1001") { status->setText("不能呼叫本机分机"); return; }
         call.dial(target,camera,static_cast<MockCall::Result>(result->currentIndex()));
     };
     connect(audio,&QPushButton::clicked,this,[dial]{dial(false);});
