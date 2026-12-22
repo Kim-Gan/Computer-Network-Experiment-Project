@@ -1,0 +1,9 @@
+QWidget {font: 15px 'Microsoft YaHei UI';color:#1b3047}
+QPushButton {background:#1b60d3;color:white;border-radius:10px;padding:14px;font-weight:600}
+QPushButton:hover {background:#104eac}
+QPushButton#voice {background:#def3ef;color:#086354}
+QPushButton#voice:hover {background:#c7eae4}
+QPushButton#clearButton {background:transparent;color:#215fb5;padding:6px}
+QPushButton#clearButton:hover {background:#edf4ff}
+QPushButton:disabled {background:#adbdce}
+QPushButton#cancelButton,QPushButton#hangButton {background:#bf3545}
