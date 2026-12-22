@@ -3,7 +3,7 @@
 #include "ui/video/VideoWindow.h"
 #include <QtWidgets>
 
-MainWindow::MainWindow() {
+MainWindow::MainWindow(bool live) {
     Ui::MainWindow ui;
     ui.setupUi(this);
     QString styles;
@@ -84,10 +84,12 @@ MainWindow::MainWindow() {
     for (auto button : {ui.contactsNav, ui.dialNav, ui.recentNav}) {
         button->setIcon(QIcon(":/icons/" + button->objectName() + ".svg"));
     }
+    if (!live) {
     ui.profileButton->setToolTip("个人信息 · 分机 1001");
     connect(ui.profileButton,&QPushButton::clicked,this,[this]{
         QMessageBox::information(this,"个人信息","我的账号   1001\n计算机网络实验室\n本地模拟 · 未注册 SIP");
     });
+    }
     auto contacts = ui.contactsNav;
     contacts->setCheckable(true);
     contacts->setChecked(true);
@@ -100,6 +102,25 @@ MainWindow::MainWindow() {
         number->clear();
         number->setFocus();
     });
+    if (live) {
+        ui.responseCaption->hide();
+        result->hide();
+        ui.recentNav->hide();
+        ui.profileButton->setEnabled(false);
+        dialVideo->setEnabled(false);
+        dialVideo->setText("视频暂未接入");
+        ui.badge->setText("SIP 已连接");
+        logout = new QPushButton("退出登录");
+        ui.footer->addWidget(logout);
+        answer = new QPushButton("接听");
+        mute = new QPushButton("静音");
+        ui.actions->insertWidget(0,answer);
+        ui.actions->insertWidget(1,mute);
+        answer->hide();
+        mute->hide();
+        connect(number,&QLineEdit::returnPressed,audio,&QPushButton::click);
+        return;
+    }
     auto history = new QListWidget(this);
     history->setWindowFlag(Qt::Window);
     history->setWindowTitle("模拟通话记录 · 本次运行");
@@ -145,4 +166,18 @@ MainWindow::MainWindow() {
         if (connected && call.video) video->start(call.number);
         if (idle) video->hide();
     });
+}
+
+void MainWindow::setIdentity(const QString& extension) {
+    findChild<QLabel*>("accountLabel")->setText("本机分机   " + extension);
+    findChild<QLineEdit*>("searchEdit")->clear();
+    number->clear();
+    status->setText("等待拨号");
+}
+
+void MainWindow::setBusy(bool busy) {
+    for (auto id : {"navigation","side","clearButton"})
+        findChild<QWidget*>(id)->setEnabled(!busy);
+    logout->setEnabled(!busy);
+    dialVideo->setVisible(!busy);
 }
