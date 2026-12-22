@@ -1,13 +1,14 @@
 
 // Only the thread pumping Endpoint::libHandleEvents accesses this account.
 #pragma once
-#include <pjsua2.hpp>
+#include "SipCall.h"
+#include <memory>
 
 namespace lablink {
 class SipAccount final : public pj::Account {
 public:
     enum class State { Offline, Registering, Online, Unregistering, Failed };
-    ~SipAccount() override { if (isValid()) shutdown(); }
+    ~SipAccount() override { call.reset(); if (isValid()) shutdown(); }
 
     // One instance per login. The caller owns the Endpoint and transport.
     void login(const std::string& server, const std::string& extension,
@@ -28,6 +29,29 @@ public:
         catch (...) { state_ = State::Failed; throw; }
     }
 
+    std::unique_ptr<SipCall> call;
+    void dial(const std::string& number, const std::string& host) {
+        if (call || state_ != State::Online) return;
+        call = std::make_unique<SipCall>(*this);
+        call->peer = number;
+        try { call->dial("sip:" + number + "@" + host); }
+        catch (...) { call.reset(); throw; }
+    }
+    void onIncomingCall(pj::OnIncomingCallParam& p) override {
+        try {
+            auto next = std::make_unique<SipCall>(*this, p.callId);
+            if (call || state_ != State::Online) {
+                next->reply(PJSIP_SC_BUSY_HERE);
+                return;
+            }
+            next->peer = next->getInfo().remoteUri;
+            next->incoming = true;
+            next->reply(PJSIP_SC_RINGING);
+            call = std::move(next);
+        } catch (const pj::Error&) {
+            pjsua_call_answer(p.callId, 500, nullptr, nullptr);
+        }
+    }
     State state() const { return state_; }
     int sipCode() const { return code_; }
     int status() const { return status_; }
