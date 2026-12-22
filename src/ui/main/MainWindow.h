@@ -8,9 +8,12 @@ class QLabel;
 class VideoWindow;
 class MainWindow : public QWidget {
 public:
-    MainWindow();
+    explicit MainWindow(bool live = false);
+    QPushButton *logout = nullptr, *answer = nullptr, *mute = nullptr;
+    void setIdentity(const QString& extension);
+    void setBusy(bool busy);
     MockCall call;
-    VideoWindow *video;
+    VideoWindow *video = nullptr;
     QLineEdit *number;
     QComboBox *result;
     QPushButton *audio, *dialVideo, *cancel;

@@ -1,4 +1,7 @@
 #include "SipEngine.h"
+#ifdef LABLINK_INTEGRATED
+#include "ui/main/MainWindow.h"
+#endif
 #include <QApplication>
 #include <QCloseEvent>
 #include <QElapsedTimer>
@@ -21,10 +24,26 @@ class LoginWindow final : public QWidget {
     QElapsedTimer elapsed;
     State phase = State::Offline;
     bool closing = false;
+#ifdef LABLINK_INTEGRATED
+    MainWindow phone{true};
+    QLineEdit& number = *phone.number;
+    QLabel& callStatus = *phone.status;
+    QPushButton &dial = *phone.audio, &accept = *phone.answer,
+                &stop = *phone.cancel, &mute = *phone.mute;
+    bool eventFilter(QObject* object, QEvent* event) override {
+        if (object == &phone && event->type() == QEvent::Close) {
+            event->ignore();
+            QTimer::singleShot(0,this,[this]{ close(); });
+            return true;
+        }
+        return QWidget::eventFilter(object,event);
+    }
+#else
     QWidget phone;
     QLineEdit number;
     QLabel callStatus;
     QPushButton dial{"语音呼叫"}, accept{"接听"}, stop{"挂断"}, mute{"静音"};
+#endif
     QElapsedTimer duration;
     bool notified = false;
 
@@ -39,6 +58,13 @@ class LoginWindow final : public QWidget {
             call.reset();
             if (closing) { submit(); return; }
         }
+#ifdef LABLINK_INTEGRATED
+        phone.setBusy(bool(call));
+        if (call && call->incoming && !notified) {
+            auto match = QRegularExpression("sips?:([0-9]+)@").match(QString::fromStdString(call->peer));
+            number.setText(match.captured(1));
+        }
+#endif
         action.setEnabled(!call);
         number.setEnabled(!call);
         dial.setVisible(!call);
@@ -52,9 +78,15 @@ class LoginWindow final : public QWidget {
         }
         if (call->incoming && !notified) {
             notified = true;
+#ifdef LABLINK_INTEGRATED
+            phone.showNormal();
+            phone.raise();
+            QApplication::alert(&phone);
+#else
             showNormal();
             raise();
             QApplication::alert(this);
+#endif
         }
         stop.setEnabled(!call->stopping);
         stop.setText(call->incoming ? "拒接" : call->connected ? "挂断" : "取消呼叫");
@@ -91,13 +123,25 @@ class LoginWindow final : public QWidget {
             }
             refreshPhone();
         } catch (const pj::Error& e) {
-            status.setText(QString("通话操作失败（%1），请检查音频设备").arg(e.status));
+            callStatus.setText(QString("通话操作失败（%1），请检查音频设备").arg(e.status));
         }
     }
 
     void showState(State state, const QString& text, bool error = false) {
         phase = state;
+#ifdef LABLINK_INTEGRATED
+        if (state == State::Online) {
+            phone.setIdentity(extension.text().trimmed());
+            refreshPhone();
+            phone.show();
+            hide();
+        } else {
+            show();
+            phone.hide();
+        }
+#else
         phone.setVisible(state == State::Online);
+#endif
         if (state != State::Online) {
             duration.invalidate();
             notified = false;
@@ -221,6 +265,14 @@ public:
         layout->addSpacing(12);
         layout->addWidget(&action);
         layout->addWidget(&status);
+#ifdef LABLINK_INTEGRATED
+        phone.installEventFilter(this);
+        connect(phone.logout, &QPushButton::clicked, this, &LoginWindow::submit);
+        for (auto* button : {&dial, &accept, &mute, &stop})
+            connect(button, &QPushButton::clicked, this, [this,button]{ phoneAction(button); });
+        callStatus.setTextFormat(Qt::PlainText);
+        callStatus.setWordWrap(true);
+#else
         auto controls = new QVBoxLayout(&phone);
         controls->setContentsMargins(0, 4, 0, 0);
         number.setPlaceholderText("对方分机号，例如 1002");
@@ -238,13 +290,18 @@ public:
         connect(&number, &QLineEdit::returnPressed, &dial, &QPushButton::click);
         layout->addWidget(&phone);
         phone.hide();
+#endif
         connect(&action, &QPushButton::clicked, this, &LoginWindow::submit);
         connect(&timer, &QTimer::timeout, this, &LoginWindow::tick);
     }
 };
 
+#ifdef LABLINK_INTEGRATED
+int runLogin(QApplication& app) {
+#else
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+#endif
     try {
         LoginWindow window;
         window.show();
