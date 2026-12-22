@@ -107,8 +107,8 @@ MainWindow::MainWindow(bool live) {
         result->hide();
         ui.recentNav->hide();
         ui.profileButton->setEnabled(false);
-        dialVideo->setEnabled(false);
-        dialVideo->setText("视频暂未接入");
+        video = new VideoWindow(this, true);
+        dialVideo->setText("视频呼叫");
         ui.badge->setText("SIP 已连接");
         logout = new QPushButton("退出登录");
         ui.footer->addWidget(logout);

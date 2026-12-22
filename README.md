@@ -1,7 +1,25 @@
 # Computer-Network-Experiment-Project
 ## LabLink 局域网音视频实验
 
-当前 Computer-Network-Experiment-Project 工程包含 PJSIP 2.18 和 CMake 构建入口。Qt 客户端与 FreeSWITCH 配置待开发。
+LabLink 使用 Qt 6 和 PJSIP 2.18。真实通话需要可注册的 SIP 服务器和两个不同的分机账号。
+
+### Windows Qt 音视频客户端
+
+在 Visual Studio 开发者 PowerShell 中进入仓库根目录，将 Qt 路径改成本机的 MSVC x64 安装目录。首次构建会通过 vcpkg 安装视频依赖。
+
+```powershell
+$qt = 'D:/Qt/6.12.1/msvc2022_64'
+$env:PATH = "$qt/bin;$env:PATH"
+$toolchain = Join-Path $env:VSINSTALLDIR 'VC/vcpkg/scripts/buildsystems/vcpkg.cmake'
+cmake -S . -B build-client-video -A x64 "-DCMAKE_PREFIX_PATH=$qt" "-DCMAKE_TOOLCHAIN_FILE=$toolchain" "-DVCPKG_MANIFEST_DIR=$PWD/scripts/video" -DBUILD_LABLINK_CLIENT=ON -DPJMEDIA_WITH_VIDEO=ON -DPJMEDIA_WITH_OPEN_H264_CODEC=ON -DPJLIB_WITH_SSL=schannel
+cmake --build build-client-video --config Debug --target LabLink VideoLoopback
+ctest --test-dir build-client-video -C Debug -R lablink --output-on-failure
+.\build-client-video\src\Debug\LabLink.exe
+```
+
+回环测试使用本机 SIP 呼叫、彩条视频源和空音频设备，检查两个接收端和本地预览是否收到彩色画面，以及暂停、恢复发送和挂断。它不验证物理摄像头、语音质量或服务器转发。
+
+双机测试时，两端登录同一台支持视频协商的 FreeSWITCH，选择对方分机并点击“视频呼叫”。对方点击“接听视频”后，检查本地预览、远端动态画面和双向声音。按 F11 切换全屏。暂停发送会停止上行视频，摄像头仍可能在采集。测试静音、恢复、挂断后，交换主被叫再试。若提示未协商远端视频，请检查双方是否启用了视频、服务器是否允许 H.264 及 SDP 中的视频方向。
 
 ### Windows 语音构建
 

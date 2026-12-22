@@ -1,6 +1,8 @@
 #include "SipEngine.h"
 #ifdef LABLINK_INTEGRATED
 #include "ui/main/MainWindow.h"
+#include "ui/video/VideoWindow.h"
+#include "ui/video/VideoSink.h"
 #endif
 #include <QApplication>
 #include <QCloseEvent>
@@ -46,10 +48,61 @@ class LoginWindow final : public QWidget {
 #endif
     QElapsedTimer duration;
     bool notified = false;
+#if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
+    VideoSink localView, remoteView;
+    unsigned revision = 0;
+    QElapsedTimer frameClock;
+    void clearVideo() {
+        localView.reset();
+        remoteView.reset();
+        frameClock.invalidate();
+        phone.video->hide();
+        phone.video->remote->clear();
+        phone.video->preview->clear();
+    }
+    void updateVideo(lablink::SipCall& call, const QString& time) {
+        auto* v = phone.video;
+        if (!frameClock.isValid() || revision != call.mediaRevision) {
+            localView.reset();
+            remoteView.reset();
+            revision = call.mediaRevision;
+            v->remote->setText(call.remoteSlot < 0 ? "未协商远端视频，当前可语音通话" : "等待对方画面…");
+            v->preview->setText("等待本地画面…");
+            v->setWindowTitle("视频通话 · " + number.text() + "  (F11 全屏)");
+            if (!frameClock.isValid()) v->show();
+            frameClock.start();
+        }
+        v->findChild<QLabel*>("duration")->setText(time);
+        v->mic->setChecked(call.muted);
+        v->mic->setText(call.muted ? "恢复麦克风" : "静音");
+        v->camera->setEnabled(call.encoderSlot >= 0);
+        v->camera->setChecked(call.sending);
+        v->camera->setText(call.sending ? "暂停发送视频" : "恢复发送视频");
+        if (frameClock.elapsed() < 50) return;
+        frameClock.restart();
+        if (call.remoteSlot >= 0) {
+            if (remoteView.attach(call.remoteSlot, 640, 480)) remoteView.paint(v->remote);
+            else v->remote->setText("远端视频连接失败");
+        }
+        if (!call.sending || call.encoderSlot < 0) {
+            localView.reset();
+            v->preview->setText(call.sending ? "未启用上行视频" : "已暂停发送");
+            return;
+        }
+        pjsua_vid_conf_port_info info{};
+        if (pjsua_vid_conf_get_port_info(call.encoderSlot, &info) == PJ_SUCCESS &&
+            info.transmitter_cnt && localView.attach(info.transmitters[0], 320, 240))
+            localView.paint(v->preview);
+        else v->preview->setText("等待摄像头…");
+    }
+#endif
 
     void refreshPhone() {
         auto& call = engine.account()->call;
         if (call && call->ended) {
+#if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
+            clearVideo();
+#endif
             int code = call->code;
             callStatus.setText(call->cancelled ? "已取消呼叫" :
                 code == 486 ? "忙线或已拒接" :
@@ -69,6 +122,7 @@ class LoginWindow final : public QWidget {
         number.setEnabled(!call);
         dial.setVisible(!call);
         accept.setVisible(call && call->incoming);
+        accept.setText(call && call->video ? "接听视频" : "接听");
         stop.setVisible(bool(call));
         mute.setVisible(call && call->connected && !call->stopping);
         if (!call) {
@@ -92,10 +146,14 @@ class LoginWindow final : public QWidget {
         stop.setText(call->incoming ? "拒接" : call->connected ? "挂断" : "取消呼叫");
         mute.setText(call->muted ? "恢复麦克风" : "静音");
         QString text = call->incoming ? "来电" : "等待接听";
+        if (call->video) text.prepend("视频 · ");
         if (call->connected) {
             if (!duration.isValid()) duration.start();
             auto t = duration.elapsed() / 1000;
             text = QString("通话中 %1:%2").arg(t/60,2,10,QChar('0')).arg(t%60,2,10,QChar('0'));
+#if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
+            if (call->video && !call->stopping) updateVideo(*call, text);
+#endif
             if (call->muted) text += " · 已静音";
             if (call->audioError) text += " · 音频设备连接失败";
         }
@@ -108,22 +166,31 @@ class LoginWindow final : public QWidget {
         auto* acc = engine.account();
         auto& call = acc->call;
         try {
-            if (button == &dial && !call) {
+            bool video = false;
+#if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
+            video = button == phone.dialVideo;
+#endif
+            if ((button == &dial || video) && !call) {
                 auto id = number.text().trimmed();
                 if (!QRegularExpression("^[0-9]{1,16}$").match(id).hasMatch()
                     || id == extension.text().trimmed()) {
                     callStatus.setText("请输入其他成员的数字分机号");
                     return;
                 }
-                acc->dial(id.toStdString(), server.text().trimmed().toStdString());
+                acc->dial(id.toStdString(), server.text().trimmed().toStdString(), video);
             } else if (call && !call->ended) {
                 if (button == &accept && call->incoming) call->reply(PJSIP_SC_OK);
                 if (button == &stop) call->stop();
                 if (button == &mute && call->connected) call->toggleMute();
+#if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
+                if (button == phone.video->camera && call->connected && !call->stopping) {
+                    call->toggleVideoSending();
+                }
+#endif
             }
             refreshPhone();
         } catch (const pj::Error& e) {
-            callStatus.setText(QString("通话操作失败（%1），请检查音频设备").arg(e.status));
+            callStatus.setText(QString("通话操作失败（%1），请检查音视频设备").arg(e.status));
         }
     }
 
@@ -158,6 +225,9 @@ class LoginWindow final : public QWidget {
 
     void finish(const QString& message, bool error = true) {
         timer.stop();
+#if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
+        clearVideo();
+#endif
         engine.reset();
         showState(State::Offline, message, error);
         password.setFocus();
@@ -267,6 +337,15 @@ public:
         layout->addWidget(&status);
 #ifdef LABLINK_INTEGRATED
         phone.installEventFilter(this);
+#if PJMEDIA_HAS_VIDEO
+        connect(phone.dialVideo,&QPushButton::clicked,this,[this]{ phoneAction(phone.dialVideo); });
+        connect(phone.video->mic,&QPushButton::clicked,this,[this]{ phoneAction(&mute); });
+        connect(phone.video->camera,&QPushButton::clicked,this,[this]{ phoneAction(phone.video->camera); });
+        connect(phone.video,&QDialog::finished,this,[this]{ phoneAction(&stop); });
+#else
+        phone.dialVideo->setEnabled(false);
+        phone.dialVideo->setText("未编译视频支持");
+#endif
         connect(phone.logout, &QPushButton::clicked, this, &LoginWindow::submit);
         for (auto* button : {&dial, &accept, &mute, &stop})
             connect(button, &QPushButton::clicked, this, [this,button]{ phoneAction(button); });

@@ -17,18 +17,21 @@ public:
     bool connected = false, ended = false, muted = false, audioError = false;
     bool incoming = false, stopping = false, cancelled = false;
     int code = 0;
+    bool video = false, sending = true;
+    int remoteSlot = -1, encoderSlot = -1;
+    unsigned mediaRevision = 0;
 
     void dial(const std::string& uri) {
         pj::CallOpParam op(true);
         op.opt.audioCount = 1;
-        op.opt.videoCount = 0;
+        op.opt.videoCount = video ? 1 : 0;
         makeCall(uri, op);
     }
     void reply(pjsip_status_code status) {
         pj::CallOpParam op(true);
         op.statusCode = status;
         op.opt.audioCount = 1;
-        op.opt.videoCount = 0;
+        op.opt.videoCount = video ? 1 : 0;
         answer(op);
         if (status >= 200) incoming = false;
         if (status >= 300) stopping = true;
@@ -41,6 +44,13 @@ public:
         cancelled = !connected;
         stopping = true;
     }
+#if PJMEDIA_HAS_VIDEO
+    void toggleVideoSending() {
+        vidSetStream(sending ? PJSUA_CALL_VID_STRM_STOP_TRANSMIT :
+                     PJSUA_CALL_VID_STRM_START_TRANSMIT, pj::CallVidSetStreamParam());
+        sending = !sending;
+    }
+#endif
     void toggleMute() {
         muted = !muted;
         try { routeMic(); }
@@ -55,6 +65,20 @@ public:
         } catch (const pj::Error&) { ended = !isActive(); }
     }
     void onCallMediaState(pj::OnCallMediaStateParam&) override {
+#if PJMEDIA_HAS_VIDEO
+        ++mediaRevision;
+        remoteSlot = encoderSlot = -1;
+        pjsua_call_info info{};
+        if (video && pjsua_call_get_info(getId(), &info) == PJ_SUCCESS) {
+            for (unsigned i = 0; i < info.media_cnt; ++i) {
+                const auto& m = info.media[i];
+                if (m.type != PJMEDIA_TYPE_VIDEO || m.status != PJSUA_CALL_MEDIA_ACTIVE) continue;
+                remoteSlot = m.stream.vid.dec_slot;
+                encoderSlot = m.stream.vid.enc_slot;
+                break;
+            }
+        }
+#endif
         try {
             for (const auto& stream : getInfo().media) {
                 if (stream.type != PJMEDIA_TYPE_AUDIO ||

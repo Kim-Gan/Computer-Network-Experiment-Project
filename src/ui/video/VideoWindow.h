@@ -4,8 +4,8 @@ class QLabel;
 class QPushButton;
 class VideoWindow : public QDialog {
 public:
-    explicit VideoWindow(QWidget *owner);
+    explicit VideoWindow(QWidget *owner, bool live = false);
     void start(QString number);
     QLabel *remote, *preview;
-    QPushButton *camera;
+    QPushButton *camera, *mic;
 };

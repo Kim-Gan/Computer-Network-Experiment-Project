@@ -14,6 +14,10 @@ public:
     void login(const std::string& server, const std::string& extension,
                const std::string& password) {
         pj::AccountConfig cfg;
+#if PJMEDIA_HAS_VIDEO
+        cfg.videoConfig.autoTransmitOutgoing = true;
+        cfg.videoConfig.autoShowIncoming = false;
+#endif
         cfg.idUri = "sip:" + extension + "@" + server;
         cfg.regConfig.registrarUri = "sip:" + server + ":5060";
         cfg.regConfig.retryIntervalSec = 0;
@@ -30,10 +34,11 @@ public:
     }
 
     std::unique_ptr<SipCall> call;
-    void dial(const std::string& number, const std::string& host) {
+    void dial(const std::string& number, const std::string& host, bool video = false) {
         if (call || state_ != State::Online) return;
         call = std::make_unique<SipCall>(*this);
         call->peer = number;
+        call->video = video;
         try { call->dial("sip:" + number + "@" + host); }
         catch (...) { call.reset(); throw; }
     }
@@ -44,7 +49,11 @@ public:
                 next->reply(PJSIP_SC_BUSY_HERE);
                 return;
             }
-            next->peer = next->getInfo().remoteUri;
+            auto info = next->getInfo();
+            next->peer = info.remoteUri;
+#if PJMEDIA_HAS_VIDEO
+            next->video = info.remVideoCount > 0;
+#endif
             next->incoming = true;
             next->reply(PJSIP_SC_RINGING);
             call = std::move(next);
