@@ -1,0 +1,14 @@
+<RCC>
+  <qresource prefix="/">
+    <file>styles/common.qss</file>
+    <file>styles/main.qss</file>
+    <file>styles/video.qss</file>
+    <file>icons/contactsNav.svg</file>
+    <file>icons/dialNav.svg</file>
+    <file>icons/recentNav.svg</file>
+    <file>icons/micButton.svg</file>
+    <file>icons/speakerButton.svg</file>
+    <file>icons/hangButton.svg</file>
+    <file>icons/camera.svg</file>
+  </qresource>
+</RCC>
