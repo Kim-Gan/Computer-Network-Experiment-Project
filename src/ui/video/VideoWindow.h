@@ -8,4 +8,7 @@ public:
     void start(QString number);
     QLabel *remote, *preview;
     QPushButton *camera, *mic;
+protected:
+    void changeEvent(QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 };

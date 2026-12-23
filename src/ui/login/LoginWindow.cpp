@@ -203,7 +203,7 @@ class LoginWindow final : public QWidget {
         phase = state;
 #ifdef LABLINK_INTEGRATED
         if (state == State::Online) {
-            phone.setIdentity(extension.text().trimmed());
+            phone.setIdentity(extension.text().trimmed(), server.text().trimmed());
             refreshPhone();
             phone.show();
             hide();

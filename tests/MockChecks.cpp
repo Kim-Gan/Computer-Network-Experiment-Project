@@ -1,6 +1,28 @@
 #include "ui/main/MainWindow.h"
 #include "ui/video/VideoWindow.h"
 #include <QtWidgets>
+bool checkContactPersistence() {
+    using namespace lablink;
+    QTemporaryDir dir;
+    if (!dir.isValid()) return false;
+    const auto path = dir.filePath("contacts.sqlite3");
+    const AccountKey key{"mock","1001"};
+    QString error;
+    {
+        DatabaseManager db;
+        ContactRepository repo;
+        if (!db.open(error,path)) return false;
+        repo.load(key,error);
+        if (!error.isEmpty() || !repo.setFavorite("1002",true,error)) return false;
+    }
+    DatabaseManager db;
+    ContactRepository repo;
+    if (!db.open(error,path)) return false;
+    const auto rows = repo.load(key,error);
+    return error.isEmpty() && !rows.isEmpty() && rows.first().number=="1002"
+        && rows.first().favorite;
+}
+
 int runChecks(MainWindow &w) {
     auto wait = [&](int ms) {
         QEventLoop loop;
@@ -16,6 +38,31 @@ int runChecks(MainWindow &w) {
     list->itemClicked(list->item(0));
     if (w.number->text() != "1002") return 10;
     search->clear();
+    auto group = w.findChild<QComboBox*>("groupFilter");
+    auto only = w.findChild<QCheckBox*>("favoritesOnly");
+    auto star = w.findChild<QPushButton*>("favoriteButton");
+    if (!group || !only || !star || group->count()!=4) return 21;
+    group->setCurrentIndex(1);
+    if (!list->item(1)->isHidden() || list->item(2)->isHidden()) return 22;
+    search->setText(" 林 ");
+    if (list->item(0)->isHidden() || !list->item(2)->isHidden()) return 23;
+    star->click();
+    search->clear();
+    only->setChecked(true);
+    if (list->item(0)->isHidden() || !list->item(2)->isHidden()) return 24;
+    w.setIdentity("1003","mock");
+    only->setChecked(true);
+    if (!list->item(0)->isHidden()) return 25;
+    w.setIdentity("1001","other");
+    only->setChecked(true);
+    if (!list->item(0)->isHidden()) return 26;
+    w.setIdentity("1001","mock");
+    only->setChecked(true);
+    if (list->item(0)->isHidden()) return 27;
+    list->itemClicked(list->item(0));
+    star->click();
+    if (!list->item(0)->isHidden()) return 28;
+    only->setChecked(false);
     w.grab().save("preview.png");
     w.number->setText("1001");
     w.audio->click();
@@ -33,16 +80,41 @@ int runChecks(MainWindow &w) {
     wait(2250);
     if (!w.video->isVisible()) return 4;
     w.video->grab().save("video-preview.png");
-    for (auto id : {"micButton","speakerButton"}) {
+    for (auto id : {"micButton","camera","hangButton"}) {
         auto control = w.video->findChild<QPushButton *>(id);
         if (!control || control->icon().isNull()) return 12;
-        control->click();
-        if (!control->isChecked()) return 13;
     }
+    w.video->mic->click();
+    if (!w.video->mic->isChecked()) return 13;
+    auto full = w.video->findChild<QPushButton*>("fullButton");
+    auto shortcut = w.video->findChild<QShortcut*>();
+    if (!full || !shortcut || shortcut->key()!=QKeySequence(Qt::Key_F11)) return 30;
+    full->click();
+    if (!w.video->isFullScreen()) return 31;
+    shortcut->activated();
+    if (w.video->isFullScreen()) return 32;
     w.video->camera->click();
     if (w.video->camera->isChecked()) return 5;
-    w.video->close();
+    w.video->findChild<QPushButton*>("hangButton")->click();
     if (!w.audio->isEnabled()) return 6;
+    {
+        VideoWindow live(&w,true);
+        live.remote->setText("等待对方画面…");
+        live.preview->setText("等待本地画面…");
+        live.camera->setChecked(true);
+        live.findChild<QLabel*>("duration")->setText("通话中 00:00");
+        live.show();
+        QApplication::processEvents();
+        live.grab().save("video-live-preview.png");
+        live.resize(560,400);
+        QApplication::processEvents();
+        const QRect inset(live.preview->mapTo(live.remote->parentWidget(),QPoint()),live.preview->size());
+        if (!live.remote->geometry().contains(inset) || live.mic->geometry().intersects(live.camera->geometry()))
+            return 33;
+        live.findChild<QPushButton*>("fullButton")->click();
+        if (!live.isFullScreen()) return 34;
+        live.close();
+    }
     w.result->setCurrentIndex(1);
     w.audio->click();
     wait(2250);
