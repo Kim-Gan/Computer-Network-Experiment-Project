@@ -12,7 +12,7 @@ $qt = 'D:/Qt/6.12.1/msvc2022_64'
 $env:PATH = "$qt/bin;$env:PATH"
 $toolchain = Join-Path $env:VSINSTALLDIR 'VC/vcpkg/scripts/buildsystems/vcpkg.cmake'
 cmake -S . -B build-client-video -A x64 "-DCMAKE_PREFIX_PATH=$qt" "-DCMAKE_TOOLCHAIN_FILE=$toolchain" "-DVCPKG_MANIFEST_DIR=$PWD/scripts/video" -DBUILD_LABLINK_CLIENT=ON -DPJMEDIA_WITH_VIDEO=ON -DPJMEDIA_WITH_OPEN_H264_CODEC=ON -DPJLIB_WITH_SSL=schannel
-cmake --build build-client-video --config Debug --target LabLink VideoLoopback
+cmake --build build-client-video --config Debug --target LabLink VideoLoopback DatabaseTest
 ctest --test-dir build-client-video -C Debug -R lablink --output-on-failure
 .\build-client-video\src\Debug\LabLink.exe
 ```
@@ -48,6 +48,14 @@ $pj = ".\build-video\third_party\pjproject"
 检查日志中是否出现 `OpenH264 codec initialized` 和 `H264/`，并确认 `vid_codec_test` 返回 `[OK]`。上述命令使用空音频设备检查编码器。实际通话时去掉 `--null-audio`，通过通话 SDP 和媒体统计确认双方使用 H.264。
 
 先在两台机器上用 PJSUA 验证通话。在控制台输入 `vid dev list` 检查摄像头和 SDL 渲染设备，输入 `vid codec list` 核对双方可用的视频编码。确认双方都能看到对方画面并听到声音后，再将媒体接入 Qt 视频窗口。
+
+### P1 本地数据库
+
+客户端启动时在 Qt 的 AppLocalDataLocation 下创建 lablink.sqlite3。部署时需要 Qt Sql 和匹配构建版本的 sqldrivers/qsqlite 插件。模拟模式和界面测试跳过生产数据库，DatabaseTest 使用临时目录。
+
+在 Qt 主线程中包含 `database/DatabaseManager.h`，使用 `lablink::DatabaseManager::connection()` 取得连接。先检查 `db.isOpen()`，再构造 `QSqlQuery query(db)`。各模块独立建表和维护索引，使用绑定参数，并在每次读写中同时限定服务器地址和分机号。聊天模块负责 messages 表。不要关闭共享连接或跨线程传递连接。
+
+通话结束时用 `DatabaseManager::saveCall(key, record, error)` 保存最终结果。AccountKey 的分机号为字符串，保留前导零。callId 在同一账号下须跨重启唯一，建议在每次新通话开始时生成 UUID，切换模式时沿用。重复写入保留首次结果。时间使用 UTC 毫秒，时长为接通后的秒数。用 `DatabaseManager::calls(key, error)` 按时间倒序读取，error 非空表示失败。
 
 ### 目录与分工
 
