@@ -1,3 +1,4 @@
+#include "ui/history/HistoryDialog.h"
 #include "ui_MainWindow.h"
 #include "MainWindow.h"
 #include "ui/video/VideoWindow.h"
@@ -126,10 +127,11 @@ MainWindow::MainWindow(bool live) {
         number->clear();
         number->setFocus();
     });
+    historyDialog = new HistoryDialog(this);
+    connect(ui.recentNav,&QToolButton::clicked,historyDialog,&HistoryDialog::display);
     if (live) {
         ui.responseCaption->hide();
         result->hide();
-        ui.recentNav->hide();
         ui.profileButton->setEnabled(false);
         video = new VideoWindow(this, true);
         dialVideo->setText("视频呼叫");
@@ -145,23 +147,15 @@ MainWindow::MainWindow(bool live) {
         connect(number,&QLineEdit::returnPressed,audio,&QPushButton::click);
         return;
     }
-    auto history = new QListWidget(this);
-    history->setWindowFlag(Qt::Window);
-    history->setWindowTitle("模拟通话记录 · 本次运行");
-    history->resize(410,340);
-    connect(ui.recentNav,&QToolButton::clicked,this,[this,history]{
-        if (!history->count()) {
-            QMessageBox::information(this,"通话记录","本次运行暂无模拟通话");
-            return;
-        }
-        history->show();
-        history->raise();
-    });
-    connect(&call,&MockCall::changed,this,[this,history,nav=ui.navigation](QString state){
+    history.setAccount({"mock","1001"});
+    connect(&call,&MockCall::changed,this,[this,nav=ui.navigation]{
         nav->setEnabled(call.state==MockCall::Idle);
-        if (call.state==MockCall::Idle)
-            history->insertItem(0,QTime::currentTime().toString("HH:mm:ss  ") + call.number
-                + (call.video ? "   视频   " : "   语音   ") + state);
+        if (call.state==MockCall::Dialing) {
+            historyDialog->hide();
+            history.begin(call.number,false,call.video);
+        } else if (call.state==MockCall::Connected) history.answered();
+        else if (call.state==MockCall::Idle)
+            history.finish(call.response==MockCall::Reject ? 603 : 408,call.cancelled);
     });
     video = new VideoWindow(this);
     auto dial = [this](bool camera){
@@ -247,7 +241,23 @@ void MainWindow::filterContacts() {
     star->setText(valid && item->data(Favorite).toBool() ? "★ 取消收藏" : "☆ 收藏联系人");
 }
 
+QString MainWindow::contactNameFor(const QString& peer) const {
+    auto members = findChild<QListWidget*>("members");
+    for (int i=0;i<members->count();++i) {
+        auto item = members->item(i);
+        if (item->data(Number).toString()==peer) return item->data(Name).toString();
+    }
+    return {};
+}
+
+void MainWindow::hideEvent(QHideEvent* event) {
+    historyDialog->hide();
+    QWidget::hideEvent(event);
+}
+
 void MainWindow::setIdentity(const QString& extension, const QString& server) {
+    historyDialog->hide();
+    history.setAccount({server,extension});
     loadContacts({server,extension});
     findChild<QLabel*>("accountLabel")->setText("本机分机   " + extension);
     findChild<QLineEdit*>("searchEdit")->clear();
@@ -256,6 +266,7 @@ void MainWindow::setIdentity(const QString& extension, const QString& server) {
 }
 
 void MainWindow::setBusy(bool busy) {
+    if (busy && historyDialog->isVisible()) historyDialog->hide();
     for (auto id : {"navigation","side","clearButton"})
         findChild<QWidget*>(id)->setEnabled(!busy);
     logout->setEnabled(!busy);

@@ -1,6 +1,7 @@
 qt_standard_project_setup()
 qt_add_executable(LabLink WIN32 main.cpp mock/MockCall.h
     contacts/ContactRepository.cpp
+    ui/history/HistoryDialog.cpp
     ui/main/MainWindow.cpp ui/main/MainWindow.ui
     ui/video/VideoWindow.cpp ui/video/VideoWindow.ui
     ../resources/resources.qrc)

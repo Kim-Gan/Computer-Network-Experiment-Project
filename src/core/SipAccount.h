@@ -6,6 +6,7 @@
 
 namespace lablink {
 class SipAccount final : public pj::Account {
+    BusyReplies busyReplies;
 public:
     enum class State { Offline, Registering, Online, Unregistering, Failed };
     ~SipAccount() override { call.reset(); if (isValid()) shutdown(); }
@@ -44,11 +45,11 @@ public:
     }
     void onIncomingCall(pj::OnIncomingCallParam& p) override {
         try {
-            auto next = std::make_unique<SipCall>(*this, p.callId);
             if (call || state_ != State::Online) {
-                next->reply(PJSIP_SC_BUSY_HERE);
+                busyReplies.send(*this,p.callId);
                 return;
             }
+            auto next = std::make_unique<SipCall>(*this, p.callId);
             auto info = next->getInfo();
             next->peer = info.remoteUri;
 #if PJMEDIA_HAS_VIDEO

@@ -1,0 +1,52 @@
+#pragma once
+#include "database/DatabaseManager.h"
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QUuid>
+
+namespace lablink {
+class CallHistory {
+    AccountKey account;
+    CallRecord current;
+    QElapsedTimer connected;
+public:
+    QString lastError;
+    void setAccount(const AccountKey& key) {
+        account = key;
+        current = {};
+        lastError.clear();
+    }
+    void begin(const QString& peer, bool incoming, bool video) {
+        if (!current.callId.isEmpty()) return;
+        current = {QUuid::createUuid().toString(QUuid::WithoutBraces),
+                   peer.isEmpty() ? QStringLiteral("未知号码") : peer,
+                   incoming ? "incoming" : "outgoing", video ? "video" : "audio",
+                   {}, QDateTime::currentMSecsSinceEpoch(), 0};
+        connected.invalidate();
+    }
+    void answered() {
+        if (!connected.isValid()) connected.start();
+    }
+    static QString outcome(bool incoming, bool answered, bool cancelled, bool rejected, int code) {
+        if (answered) return "answered";
+        if (rejected) return "rejected";
+        if (incoming) return "missed";
+        if (cancelled) return "cancelled";
+        if (code==603) return "rejected";
+        if (code==486 || code==600) return "busy";
+        if (code==408 || code==480) return "timeout";
+        return "failed";
+    }
+    void finish(int code, bool cancelled=false, bool rejected=false, bool failed=false) {
+        if (current.callId.isEmpty()) return;
+        current.result = outcome(current.direction=="incoming",connected.isValid(),cancelled,rejected,code);
+        if (connected.isValid()) current.durationSeconds = int(connected.elapsed()/1000);
+        else if (failed) current.result = "failed";
+        DatabaseManager::saveCall(account,current,lastError);
+        current = {};
+    }
+    QList<CallRecord> records(QString& error) const {
+        return DatabaseManager::calls(account,error);
+    }
+};
+}

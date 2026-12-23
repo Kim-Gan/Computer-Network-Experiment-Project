@@ -8,9 +8,15 @@
 #if PJMEDIA_HAS_VIDEO
 namespace {
 struct LoopAccount final : pj::Account {
+    lablink::BusyReplies busyReplies;
     std::unique_ptr<lablink::SipCall> incoming;
     void onIncomingCall(pj::OnIncomingCallParam& p) override {
+        if (incoming) {
+            busyReplies.send(*this,p.callId);
+            return;
+        }
         incoming = std::make_unique<lablink::SipCall>(*this,p.callId);
+        incoming->incoming = true;
         incoming->video = incoming->getInfo().remVideoCount > 0;
         incoming->reply(PJSIP_SC_RINGING);
     }
@@ -56,9 +62,9 @@ int main(int argc, char** argv) try {
     if (ac.videoConfig.defaultCaptureDevice < 0) return 2;
     LoopAccount account;
     account.create(ac,true);
-    auto runCall = [&](bool hangupFromPeer) -> int {
+    auto runCall = [&](bool hangupFromPeer, bool checkResponses, bool video) -> int {
         lablink::SipCall outgoing(account);
-        outgoing.video = true;
+        outgoing.video = video;
         auto& peer = account.incoming;
         auto wait = [&](auto done) {
             QElapsedTimer time;
@@ -70,8 +76,21 @@ int main(int argc, char** argv) try {
             }
             return false;
         };
-        outgoing.dial("sip:loop@" + ep.transportGetInfo(transport).localName);
-        if (!wait([&]{ return peer && peer->video; })) return 3;
+        const auto uri = "sip:loop@" + ep.transportGetInfo(transport).localName;
+        outgoing.dial(uri);
+        if (!wait([&]{ return peer && peer->video==video; })) return 3;
+        if (checkResponses) {
+            lablink::SipCall second(account);
+            second.video = video;
+            second.dial(uri);
+            if (!wait([&]{ return second.ended; })) return 10;
+            if (outgoing.ended || !peer->incoming) return 11;
+            peer->stop();
+            if (!wait([&]{ return peer->ended && outgoing.ended; })) return 12;
+            std::printf("SIP %s: busy=%d decline=%d localReject=%d\n",
+                        video ? "video" : "audio",second.code,outgoing.code,peer->rejectedLocally);
+            return second.code==486 && outgoing.code==603 && peer->rejectedLocally ? 0 : 13;
+        }
         peer->reply(PJSIP_SC_OK);
         if (!wait([&]{ return peer->connected && outgoing.connected &&
             peer->remoteSlot >= 0 && outgoing.remoteSlot >= 0; })) return 4;
@@ -109,9 +128,16 @@ int main(int argc, char** argv) try {
         if (!paused || !resumed) return 9;
         return ok ? 0 : 7;
     };
+    if (!camera) {
+        for (bool video : {false,true}) {
+            int result = runCall(false,true,video);
+            if (result) return result;
+            account.incoming.reset();
+        }
+    }
     const int calls = app.arguments().contains("--repeat") ? 6 : 1;
     for (int i = 0; i < calls; ++i) {
-        int result = runCall(remoteHangup != (i % 2 != 0));
+        int result = runCall(remoteHangup != (i % 2 != 0),false,true);
         if (result) return result;
         account.incoming.reset();
         std::printf("Hangup %d complete\n", i + 1);

@@ -99,13 +99,26 @@ class LoginWindow final : public QWidget {
 
     void refreshPhone() {
         auto& call = engine.account()->call;
+#ifdef LABLINK_INTEGRATED
+        if (call && call->incoming && !notified) {
+            auto match = QRegularExpression("sips?:([0-9]+)@").match(QString::fromStdString(call->peer));
+            number.setText(match.captured(1));
+            phone.history.begin(number.text(),true,call->video);
+        }
+        if (call && call->wasConnected) phone.history.answered();
+#endif
         if (call && call->ended) {
 #if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
             clearVideo();
 #endif
             int code = call->code;
-            callStatus.setText(call->cancelled ? "已取消呼叫" :
-                code == 486 ? "忙线或已拒接" :
+#ifdef LABLINK_INTEGRATED
+            phone.history.finish(code,call->cancelled,call->rejectedLocally);
+#endif
+            callStatus.setText(call->rejectedLocally ? "已拒接来电" :
+                call->cancelled ? "已取消呼叫" :
+                code == PJSIP_SC_DECLINE ? "对方已拒接" :
+                code == PJSIP_SC_BUSY_HERE || code == PJSIP_SC_BUSY_EVERYWHERE ? "对方忙线" :
                 code == 408 || code == 480 ? "无人接听或分机不可用" :
                 code >= 300 ? QString("呼叫结束（SIP %1）").arg(code) : "通话已结束");
             call.reset();
@@ -113,10 +126,6 @@ class LoginWindow final : public QWidget {
         }
 #ifdef LABLINK_INTEGRATED
         phone.setBusy(bool(call));
-        if (call && call->incoming && !notified) {
-            auto match = QRegularExpression("sips?:([0-9]+)@").match(QString::fromStdString(call->peer));
-            number.setText(match.captured(1));
-        }
 #endif
         action.setEnabled(!call);
         number.setEnabled(!call);
@@ -177,6 +186,9 @@ class LoginWindow final : public QWidget {
                     callStatus.setText("请输入其他成员的数字分机号");
                     return;
                 }
+#ifdef LABLINK_INTEGRATED
+                phone.history.begin(id,false,video);
+#endif
                 acc->dial(id.toStdString(), server.text().trimmed().toStdString(), video);
             } else if (call && !call->ended) {
                 if (button == &accept && call->incoming) call->reply(PJSIP_SC_OK);
@@ -195,6 +207,9 @@ class LoginWindow final : public QWidget {
             }
             refreshPhone();
         } catch (const pj::Error& e) {
+#ifdef LABLINK_INTEGRATED
+            if (!call) phone.history.finish(0,false,false,true);
+#endif
             callStatus.setText(QString("通话操作失败（%1），请检查音视频设备").arg(e.status));
         }
     }
@@ -229,6 +244,9 @@ class LoginWindow final : public QWidget {
     }
 
     void finish(const QString& message, bool error = true) {
+#ifdef LABLINK_INTEGRATED
+        phone.history.finish(0,false,false,true);
+#endif
         timer.stop();
 #if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
         clearVideo();

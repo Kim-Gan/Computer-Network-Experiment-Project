@@ -1,6 +1,9 @@
 #pragma once
 #include <pjsua2.hpp>
 #include <string>
+#include <memory>
+#include <vector>
+#include <algorithm>
 
 namespace lablink {
 // Account owns the call until the disconnect callback has returned.
@@ -16,6 +19,8 @@ public:
     std::string peer;
     bool connected = false, ended = false, muted = false, audioError = false;
     bool incoming = false, stopping = false, cancelled = false;
+    // Retain transient states across callbacks within a single poll.
+    bool wasConnected = false, rejectedLocally = false;
     int code = 0;
     bool video = false, sending = true;
     int remoteSlot = -1, encoderSlot = -1;
@@ -42,7 +47,11 @@ public:
         stopping = true;
         const bool pending = !connected;
         try {
-            if (incoming) { reply(PJSIP_SC_BUSY_HERE); return; }
+            if (incoming) {
+                reply(PJSIP_SC_DECLINE);
+                rejectedLocally = true;
+                return;
+            }
             pj::CallOpParam op;
             hangup(op);
             cancelled = pending;
@@ -68,6 +77,7 @@ public:
             auto info = getInfo();
             code = info.lastStatusCode;
             connected = info.state == PJSIP_INV_STATE_CONFIRMED;
+            if (connected) wasConnected = true;
             ended = info.state == PJSIP_INV_STATE_DISCONNECTED;
         } catch (const pj::Error&) { ended = !isActive(); }
     }
@@ -97,6 +107,20 @@ public:
                 break;
             }
         } catch (const pj::Error&) { audioError = true; }
+    }
+};
+
+// Media transport setup may defer the 486 response. Destroying a pending
+// pj::Call implicitly hangs it up with 603, so retain it until disconnected.
+class BusyReplies {
+    std::vector<std::unique_ptr<SipCall>> pending;
+public:
+    void send(pj::Account& account, int id) {
+        pending.erase(std::remove_if(pending.begin(),pending.end(),
+            [](const auto& call){ return call->ended; }),pending.end());
+        auto call = std::make_unique<SipCall>(account,id);
+        call->reply(PJSIP_SC_BUSY_HERE);
+        pending.push_back(std::move(call));
     }
 };
 }

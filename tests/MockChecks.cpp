@@ -122,5 +122,66 @@ int runChecks(MainWindow &w) {
     w.result->setCurrentIndex(2);
     w.dialVideo->click();
     wait(5600);
-    return w.status->text().contains("无人接听") && w.audio->isEnabled() ? 0 : 8;
+    if (!w.status->text().contains("无人接听") || !w.audio->isEnabled()) return 8;
+    QString error;
+    auto rows = w.history.records(error);
+    if (!error.isEmpty() || rows.size()!=5 || rows[0].result!="timeout" ||
+        rows[1].result!="rejected" || rows[2].result!="answered" || rows[2].type!="video" ||
+        rows[3].result!="answered" || rows[4].result!="cancelled") return 40;
+    w.history.begin("1003",true,false);
+    w.history.finish(603,false,true);
+    w.history.begin("1004",true,true);
+    w.history.finish(487);
+    w.history.finish(487);
+    w.findChild<QToolButton*>("recentNav")->click();
+    auto dialog = w.findChild<QDialog*>("historyDialog");
+    auto table = dialog->findChild<QTableWidget*>("historyTable");
+    auto redial = dialog->findChild<QPushButton*>("redial");
+    auto filter = dialog->findChild<QComboBox*>("historyFilter");
+    auto query = dialog->findChild<QLineEdit*>("historySearch");
+    if (!dialog->isVisible() || table->rowCount()!=7) return 41;
+    dialog->grab().save("history-preview.png");
+    filter->setCurrentIndex(1);
+    int missed = -1;
+    for (int i=0;i<table->rowCount();++i) {
+        if (table->isRowHidden(i)) continue;
+        if (missed!=-1 || !table->item(i,0)->text().contains("1004")) return 42;
+        missed = i;
+    }
+    if (missed<0) return 43;
+    table->selectRow(missed);
+    query->setText("1002");
+    if (redial->isEnabled()) return 44;
+    query->setText("周宁");
+    table->selectRow(missed);
+    redial->click();
+    if (dialog->isVisible() || w.call.state!=MockCall::Dialing || !w.call.video ||
+        w.call.number!="1004") return 45;
+    w.cancel->click();
+    w.setIdentity("1003","mock");
+    w.findChild<QToolButton*>("recentNav")->click();
+    if (table->rowCount()!=0 || redial->isEnabled()) return 46;
+    w.hide();
+    if (dialog->isVisible()) return 47;
+    w.show();
+    w.history.begin("1005",false,false);
+    w.history.finish(486);
+    w.history.begin("1006",false,true);
+    w.history.finish(503);
+    w.findChild<QToolButton*>("recentNav")->click();
+    filter->setCurrentIndex(3);
+    query->setText("1005");
+    for (int i=0;i<table->rowCount();++i) {
+        const auto outcome = table->item(i,3)->data(Qt::UserRole).toString();
+        if (table->isRowHidden(i)) {
+            if (outcome!="failed") return 48;
+        } else {
+            if (outcome!="busy" || table->item(i,3)->text()!="对方忙线") return 49;
+            table->selectRow(i);
+        }
+    }
+    redial->click();
+    if (w.call.state!=MockCall::Dialing || w.call.video || w.call.number!="1005") return 50;
+    w.cancel->click();
+    return 0;
 }
