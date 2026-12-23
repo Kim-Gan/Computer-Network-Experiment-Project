@@ -1,7 +1,8 @@
 qt_standard_project_setup()
 qt_add_executable(LabLink WIN32 main.cpp mock/MockCall.h
     contacts/ContactRepository.cpp
-    ui/history/HistoryDialog.cpp
+    ui/history/HistoryPage.cpp
+    ui/settings/DevicePage.cpp media/DeviceManager.cpp
     ui/main/MainWindow.cpp ui/main/MainWindow.ui
     ui/video/VideoWindow.cpp ui/video/VideoWindow.ui
     ../resources/resources.qrc)
@@ -22,9 +23,9 @@ add_test(NAME lablink_mock COMMAND LabLink -platform offscreen --test)
 set_tests_properties(lablink_mock PROPERTIES TIMEOUT 30)
 target_sources(LabLink PRIVATE ../tests/MockChecks.cpp)
 if(PJMEDIA_WITH_VIDEO)
-    add_executable(VideoLoopback ../tests/VideoLoopback.cpp)
+    add_executable(VideoLoopback ../tests/VideoLoopback.cpp media/DeviceManager.cpp)
     target_include_directories(VideoLoopback PRIVATE . core)
-    target_link_libraries(VideoLoopback PRIVATE Qt6::Widgets pjsua2)
+    target_link_libraries(VideoLoopback PRIVATE Qt6::Widgets pjsua2 LabLinkDatabase)
     target_compile_features(VideoLoopback PRIVATE cxx_std_17)
     add_test(NAME lablink_video_loopback COMMAND VideoLoopback -platform offscreen)
     set_tests_properties(lablink_video_loopback PROPERTIES TIMEOUT 45)

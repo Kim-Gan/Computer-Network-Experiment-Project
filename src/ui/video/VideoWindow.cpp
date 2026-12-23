@@ -5,16 +5,19 @@
 VideoWindow::VideoWindow(QWidget *owner, bool live) : QDialog(owner) {
     Ui::VideoWindow ui;
     ui.setupUi(this);
+    setWindowFlags(Qt::Window);
+    setWindowModality(Qt::NonModal);
     remote = ui.remote;
     preview = ui.preview;
     camera = ui.camera;
     mic = ui.micButton;
+    speaker = ui.speakerButton;
     setWindowTitle(live ? "LabLink · 视频通话" : "LabLink · 模拟视频");
     ui.modeLabel->setText(live ? "视频通话" : "视频通话（模拟）");
     remote->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);
     preview->setFixedSize(164,124);
     ui.previewInset->setAttribute(Qt::WA_TransparentForMouseEvents);
-    for (auto button : {camera, mic, ui.hangButton}) {
+    for (auto button : {camera, mic, speaker, ui.hangButton}) {
         button->setIcon(QIcon(":/icons/" + button->objectName() + ".svg"));
         button->setIconSize({20,20});
         button->setCursor(Qt::PointingHandCursor);
@@ -25,16 +28,19 @@ VideoWindow::VideoWindow(QWidget *owner, bool live) : QDialog(owner) {
         if (isFullScreen()) showNormal(); else showFullScreen();
     });
     connect(ui.hangButton,&QPushButton::clicked,this,&QDialog::reject);
-    camera->setToolTip(live ? "暂停向对方发送视频，摄像头可能仍在采集" : "仅模拟视频发送状态");
-    if (live) return;
-
+    camera->setToolTip(live ? "关闭或开启本地视频采集" : "仅模拟摄像头开关");
+    speaker->setToolTip("仅控制本次通话的本机播放");
     connect(mic,&QPushButton::toggled,this,[this](bool muted){
-        mic->setText(muted ? "恢复麦克风" : "静音");
+        mic->setText(muted ? "恢复麦克风" : "麦克风");
     });
-    connect(camera,&QPushButton::toggled,this,[this](bool on){
-        camera->setText(on ? "暂停发送视频" : "恢复发送视频");
-        preview->setText(on ? "本地模拟预览" : "已暂停发送");
+    connect(speaker,&QPushButton::toggled,this,[this](bool muted){
+        speaker->setText(muted ? "恢复扬声器" : "扬声器");
     });
+    connect(camera,&QPushButton::toggled,this,[this,live](bool on){
+        camera->setText(on ? "关闭摄像头" : "打开摄像头");
+        if (!live) preview->setText(on ? "本地模拟预览" : "摄像头已关闭");
+    });
+    if (live) return;
     auto timer = new QTimer(this);
     timer->setObjectName("callTimer");
     connect(timer,&QTimer::timeout,this,[label=ui.duration, timer]{
@@ -63,6 +69,7 @@ void VideoWindow::start(QString number) {
     remote->setText("分机 " + number + "\n远端模拟画面");
     camera->setChecked(true);
     mic->setChecked(false);
+    speaker->setChecked(false);
     findChild<QLabel *>("duration")->setText("通话中 00:00");
     auto timer = findChild<QTimer *>("callTimer");
     timer->setProperty("clock",0);

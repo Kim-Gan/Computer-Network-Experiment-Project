@@ -1,4 +1,5 @@
 #include "SipCall.h"
+#include "media/DeviceManager.h"
 #include "ui/video/VideoSink.h"
 #include <QApplication>
 #include <QElapsedTimer>
@@ -62,6 +63,28 @@ int main(int argc, char** argv) try {
     if (ac.videoConfig.defaultCaptureDevice < 0) return 2;
     LoopAccount account;
     account.create(ac,true);
+    if (!camera) {
+        lablink::DeviceManager devices;
+        // Apply the same preference path as the client, using synthetic media.
+        for (int id : {int(PJMEDIA_VID_DEFAULT_CAPTURE_DEV),int(ac.videoConfig.defaultCaptureDevice)}) {
+            if (!devices.apply(account.getId(),PJSUA_SND_NULL_DEV,PJSUA_SND_NULL_DEV,id).isEmpty())
+                return 22;
+        }
+        QLabel display;
+        for (int attempt=0;attempt<2;++attempt) {
+            display.clear();
+            if (!devices.startCamera(ac.videoConfig.defaultCaptureDevice).isEmpty()) return 20;
+            QElapsedTimer timeout;
+            timeout.start();
+            while (!hasColor(display) && timeout.elapsed()<3000) {
+                ep.libHandleEvents(10);
+                devices.paint(&display);
+            }
+            devices.stop();
+            if (!hasColor(display)) return 21;
+        }
+        std::printf("Device preview: two start/stop cycles passed\n");
+    }
     auto runCall = [&](bool hangupFromPeer, bool checkResponses, bool video) -> int {
         lablink::SipCall outgoing(account);
         outgoing.video = video;
@@ -110,9 +133,45 @@ int main(int argc, char** argv) try {
         });
         std::printf("Qt color frames: incoming=%d outgoing=%d preview=%d\n",
                     hasColor(a),hasColor(b),hasColor(c));
-        outgoing.toggleVideoSending();
+        const int audio = outgoing.getAudioMedia(-1).getPortId();
+        auto routed = [](int from, int to) {
+            pjsua_conf_port_info info{};
+            if (pjsua_conf_get_port_info(from,&info)!=PJ_SUCCESS) return false;
+            for (unsigned i=0;i<info.listener_cnt;++i)
+                if (info.listeners[i]==to) return true;
+            return false;
+        };
+        if (!wait([&]{return routed(audio,0) && routed(0,audio);})) return 23;
+        outgoing.toggleSpeaker();
+        if (!wait([&]{return !routed(audio,0) && routed(0,audio);})) return 24;
+        outgoing.toggleMute();
+        if (!wait([&]{return !routed(audio,0) && !routed(0,audio);})) return 25;
+        outgoing.toggleSpeaker();
+        if (!wait([&]{return routed(audio,0) && !routed(0,audio);})) return 26;
+        outgoing.toggleMute();
+        if (!wait([&]{return routed(audio,0) && routed(0,audio);})) return 27;
+        std::puts("Speaker and microphone routes independent");
+        local.reset();
+        outgoing.toggleCamera();
         bool paused = !outgoing.vidStreamIsRunning(-1,PJMEDIA_DIR_ENCODING);
-        outgoing.toggleVideoSending();
+        if (!wait([&]{
+            pjsua_vid_conf_port_info info{};
+            return pjsua_vid_conf_get_port_info(outgoing.encoderSlot,&info)==PJ_SUCCESS &&
+                   !info.transmitter_cnt && outgoing.vidStreamIsRunning(-1,PJMEDIA_DIR_DECODING);
+        })) return 28;
+        // Both loopback endpoints share a device. Release the last owner as well.
+        peer->toggleCamera();
+        if (!wait([&]{return !pjsua_vid_dev_is_active(ac.videoConfig.defaultCaptureDevice);})) return 29;
+        outgoing.toggleCamera();
+        peer->toggleCamera();
+        c.clear();
+        if (!wait([&]{
+            pjsua_vid_conf_port_info info{};
+            if (pjsua_vid_conf_get_port_info(outgoing.encoderSlot,&info)==PJ_SUCCESS &&
+                info.transmitter_cnt && local.attach(info.transmitters[0],320,240)) local.paint(&c);
+            return camera ? !c.pixmap().isNull() : hasColor(c);
+        })) return 30;
+        std::puts("Camera released and fresh preview received");
         bool resumed = outgoing.vidStreamIsRunning(-1,PJMEDIA_DIR_ENCODING);
         auto& caller = hangupFromPeer ? *peer : outgoing;
         if (!hangupFromPeer) {

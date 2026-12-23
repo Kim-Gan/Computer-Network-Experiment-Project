@@ -29,6 +29,13 @@
        <property name="checkable"><bool>false</bool></property>
       </widget>
      </item>
+     <item>
+      <widget class="QPushButton" name="camera">
+       <property name="text"><string>关闭摄像头</string></property>
+       <property name="autoDefault"><bool>false</bool></property>
+       <property name="checkable"><bool>true</bool></property>
+      </widget>
+     </item>
     </layout>
    </item>
    <item>
@@ -72,14 +79,7 @@
      </item>
      <item>
       <widget class="QPushButton" name="micButton">
-       <property name="text"><string>静音</string></property>
-       <property name="autoDefault"><bool>false</bool></property>
-       <property name="checkable"><bool>true</bool></property>
-      </widget>
-     </item>
-     <item>
-      <widget class="QPushButton" name="camera">
-       <property name="text"><string>暂停发送视频</string></property>
+       <property name="text"><string>麦克风</string></property>
        <property name="autoDefault"><bool>false</bool></property>
        <property name="checkable"><bool>true</bool></property>
       </widget>
@@ -89,6 +89,13 @@
        <property name="text"><string>挂断</string></property>
        <property name="autoDefault"><bool>false</bool></property>
        <property name="checkable"><bool>false</bool></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="speakerButton">
+       <property name="text"><string>扬声器</string></property>
+       <property name="autoDefault"><bool>false</bool></property>
+       <property name="checkable"><bool>true</bool></property>
       </widget>
      </item>
      <item>

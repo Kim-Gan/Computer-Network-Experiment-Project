@@ -3,7 +3,8 @@
 #include "mock/MockCall.h"
 #include "contacts/ContactRepository.h"
 #include "history/CallHistory.h"
-class HistoryDialog;
+class HistoryPage;
+class DevicePage;
 class QLineEdit;
 class QComboBox;
 class QPushButton;
@@ -13,12 +14,10 @@ class MainWindow : public QWidget {
 public:
     explicit MainWindow(bool live = false);
     QPushButton *logout = nullptr, *answer = nullptr, *mute = nullptr;
-    void setIdentity(const QString& extension, const QString& server);
+    void setIdentity(const QString& extension, const QString& server, int accountId = -1);
+    void showDialer();
     void setBusy(bool busy);
     QString contactNameFor(const QString& peer) const;
-protected:
-    void hideEvent(QHideEvent* event) override;
-public:
     MockCall call;
     lablink::CallHistory history;
     VideoWindow *video = nullptr;
@@ -27,7 +26,14 @@ public:
     QPushButton *audio, *dialVideo, *cancel;
     QLabel *status;
 private:
-    HistoryDialog* historyDialog;
+    HistoryPage* historyPage;
+    class QStackedWidget* pages;
+    class QToolButton* dialNav;
+    class QFrame* callBar;
+    class QVBoxLayout* dialLayout;
+    int statusIndex;
+    bool inCall = false;
+    DevicePage* settings;
     lablink::ContactRepository repository;
     bool favoritesAvailable = false;
     void filterContacts();

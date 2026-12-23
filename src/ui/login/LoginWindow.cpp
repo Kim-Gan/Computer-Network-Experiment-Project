@@ -74,10 +74,9 @@ class LoginWindow final : public QWidget {
         }
         v->findChild<QLabel*>("duration")->setText(time);
         v->mic->setChecked(call.muted);
-        v->mic->setText(call.muted ? "恢复麦克风" : "静音");
+        v->speaker->setChecked(call.speakerMuted);
         v->camera->setEnabled(call.encoderSlot >= 0);
         v->camera->setChecked(call.sending);
-        v->camera->setText(call.sending ? "暂停发送视频" : "恢复发送视频");
         if (frameClock.elapsed() < 50) return;
         frameClock.restart();
         if (call.remoteSlot >= 0) {
@@ -86,7 +85,7 @@ class LoginWindow final : public QWidget {
         }
         if (!call.sending || call.encoderSlot < 0) {
             localView.reset();
-            v->preview->setText(call.sending ? "未启用上行视频" : "已暂停发送");
+            v->preview->setText(call.sending ? "未启用上行视频" : "摄像头已关闭");
             return;
         }
         pjsua_vid_conf_port_info info{};
@@ -201,8 +200,12 @@ class LoginWindow final : public QWidget {
                 if (button == &mute && call->connected) call->toggleMute();
 #if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
                 if (button == phone.video->camera && call->connected && !call->stopping) {
-                    call->toggleVideoSending();
+                    localView.reset();
+                    phone.video->preview->clear();
+                    call->toggleCamera();
                 }
+                if (button == phone.video->speaker && call->connected && !call->stopping)
+                    call->toggleSpeaker();
 #endif
             }
             refreshPhone();
@@ -218,7 +221,7 @@ class LoginWindow final : public QWidget {
         phase = state;
 #ifdef LABLINK_INTEGRATED
         if (state == State::Online) {
-            phone.setIdentity(extension.text().trimmed(), server.text().trimmed());
+            phone.setIdentity(extension.text().trimmed(), server.text().trimmed(),engine.account()->getId());
             refreshPhone();
             phone.show();
             hide();
@@ -245,6 +248,7 @@ class LoginWindow final : public QWidget {
 
     void finish(const QString& message, bool error = true) {
 #ifdef LABLINK_INTEGRATED
+        phone.hide();
         phone.history.finish(0,false,false,true);
 #endif
         timer.stop();
@@ -364,6 +368,7 @@ public:
         connect(phone.dialVideo,&QPushButton::clicked,this,[this]{ phoneAction(phone.dialVideo); });
         connect(phone.video->mic,&QPushButton::clicked,this,[this]{ phoneAction(&mute); });
         connect(phone.video->camera,&QPushButton::clicked,this,[this]{ phoneAction(phone.video->camera); });
+        connect(phone.video->speaker,&QPushButton::clicked,this,[this]{ phoneAction(phone.video->speaker); });
         connect(phone.video,&QDialog::finished,this,[this]{ phoneAction(&stop); });
 #else
         phone.dialVideo->setEnabled(false);

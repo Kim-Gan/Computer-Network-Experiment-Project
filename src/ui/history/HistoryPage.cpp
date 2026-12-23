@@ -1,13 +1,12 @@
-#include "HistoryDialog.h"
+#include "HistoryPage.h"
 #include "ui/main/MainWindow.h"
 #include <QtWidgets>
 
-HistoryDialog::HistoryDialog(MainWindow* window) : QDialog(window), phone(window) {
-    setObjectName("historyDialog");
-    setWindowTitle("LabLink · 通话记录");
-    resize(850,570);
+HistoryPage::HistoryPage(MainWindow* window) : QWidget(window), phone(window) {
+    setObjectName("historyPage");
+    setAttribute(Qt::WA_StyledBackground);
     setStyleSheet(R"(
-        QDialog#historyDialog {background:#f5f8fc}
+        QWidget#historyPage {background:#f5f8fc}
         QLabel#historyTitle {font-size:23px;font-weight:600}
         QLabel#historySummary {color:#526980;font-size:13px}
         QTableWidget {background:white;border:1px solid #dce5ef;border-radius:10px;
@@ -58,22 +57,22 @@ HistoryDialog::HistoryDialog(MainWindow* window) : QDialog(window), phone(window
     redial->setAutoDefault(false);
     bottom->addWidget(redial);
     layout->addLayout(bottom);
-    connect(search,&QLineEdit::textChanged,this,&HistoryDialog::applyFilter);
-    connect(filter,&QComboBox::currentIndexChanged,this,&HistoryDialog::applyFilter);
-    connect(table,&QTableWidget::itemSelectionChanged,this,&HistoryDialog::updateButton);
+    connect(search,&QLineEdit::textChanged,this,&HistoryPage::applyFilter);
+    connect(filter,&QComboBox::currentIndexChanged,this,&HistoryPage::applyFilter);
+    connect(table,&QTableWidget::itemSelectionChanged,this,&HistoryPage::updateButton);
     connect(redial,&QPushButton::clicked,this,[this]{
-        if (!phone->number->isEnabled() || !phone->isVisible()) return;
+        if (busy || !phone->number->isEnabled() || !phone->isVisible()) return;
         auto item = table->item(table->currentRow(),0);
         if (!item || !item->isSelected() || table->isRowHidden(item->row())) return;
         auto button = item->data(Qt::UserRole+1).toBool() ? phone->dialVideo : phone->audio;
-        if (!button->isEnabled() || !button->isVisible()) return;
-        hide();
+        if (!button->isEnabled() || button->isHidden()) return;
+        phone->showDialer();
         phone->number->setText(item->data(Qt::UserRole).toString());
         button->click();
     });
 }
 
-void HistoryDialog::display() {
+void HistoryPage::display(bool reset) {
     static const QHash<QString,QString> results{
         {"answered","已接通"},{"missed","未接来电"},{"rejected","已拒接"},
         {"cancelled","已取消"},{"busy","对方忙线"},{"timeout","超时或不可用"},{"failed","呼叫失败"}};
@@ -82,8 +81,10 @@ void HistoryDialog::display() {
     warning = !error.isEmpty() ? "读取失败：" + error :
         phone->history.lastError.isEmpty() ? QString() : "上次记录保存失败：" + phone->history.lastError;
     table->setRowCount(0);
-    search->clear();
-    filter->setCurrentIndex(0);
+    if (reset) {
+        search->clear();
+        filter->setCurrentIndex(0);
+    }
     QHash<QString,QString> names;
     for (const auto& record : rows) {
         if (!names.contains(record.peer)) names.insert(record.peer,phone->contactNameFor(record.peer));
@@ -110,12 +111,15 @@ void HistoryDialog::display() {
         if (record.result=="answered") table->item(row,3)->setForeground(QColor("#08705d"));
     }
     applyFilter();
-    show();
-    raise();
-    activateWindow();
 }
 
-void HistoryDialog::applyFilter() {
+void HistoryPage::setBusy(bool value) {
+    busy = value;
+    if (!busy && isVisible()) display(false);
+    else updateButton();
+}
+
+void HistoryPage::applyFilter() {
     table->clearSelection();
     int count = 0;
     const auto query = search->text().trimmed();
@@ -128,16 +132,16 @@ void HistoryDialog::applyFilter() {
         table->setRowHidden(i,!match);
         if (match) ++count;
     }
-    summary->setText(!warning.isEmpty() ? warning : count ? QString("共 %1 条记录 · 选择一条记录重新呼叫").arg(count)
+    summary->setText(!warning.isEmpty() ? warning : count ? QString(busy ? "共 %1 条记录" : "共 %1 条记录 · 选择一条记录重新呼叫").arg(count)
         : table->rowCount() ? "没有匹配的记录" : "暂无通话记录");
     updateButton();
 }
 
-void HistoryDialog::updateButton() {
+void HistoryPage::updateButton() {
     auto item = table->item(table->currentRow(),0);
     const bool selected = item && item->isSelected() && !table->isRowHidden(item->row());
     const bool video = selected && item->data(Qt::UserRole+1).toBool();
-    redial->setText(!selected ? "重新呼叫" : video ? "重新视频呼叫" : "重新语音呼叫");
-    redial->setEnabled(selected && (!video || phone->dialVideo->isEnabled()) &&
+    redial->setText(busy ? "通话中" : !selected ? "重新呼叫" : video ? "重新视频呼叫" : "重新语音呼叫");
+    redial->setEnabled(!busy && selected && (!video || phone->dialVideo->isEnabled()) &&
         QRegularExpression("^[0-9]{1,16}$").match(item->data(Qt::UserRole).toString()).hasMatch());
 }

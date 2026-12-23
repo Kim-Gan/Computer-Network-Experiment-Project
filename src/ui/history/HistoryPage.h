@@ -1,5 +1,5 @@
 #pragma once
-#include <QDialog>
+#include <QWidget>
 class MainWindow;
 class QTableWidget;
 class QLabel;
@@ -7,10 +7,11 @@ class QComboBox;
 class QLineEdit;
 class QPushButton;
 
-class HistoryDialog final : public QDialog {
+class HistoryPage final : public QWidget {
 public:
-    explicit HistoryDialog(MainWindow* window);
-    void display();
+    explicit HistoryPage(MainWindow* window);
+    void display(bool reset = true);
+    void setBusy(bool value);
 private:
     MainWindow* phone;
     QTableWidget* table;
@@ -19,6 +20,7 @@ private:
     QLabel* summary;
     QPushButton* redial;
     QString warning;
+    bool busy = false;
     void applyFilter();
     void updateButton();
 };

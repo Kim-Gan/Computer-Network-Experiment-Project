@@ -1,5 +1,6 @@
 #include "ui/main/MainWindow.h"
 #include "ui/video/VideoWindow.h"
+#include "media/DeviceManager.h"
 #include <QtWidgets>
 bool checkContactPersistence() {
     using namespace lablink;
@@ -14,21 +15,95 @@ bool checkContactPersistence() {
         if (!db.open(error,path)) return false;
         repo.load(key,error);
         if (!error.isEmpty() || !repo.setFavorite("1002",true,error)) return false;
+        DevicePreferences prefs{"mic","speaker","camera"};
+        if (!prefs.save(key,error)) return false;
     }
     DatabaseManager db;
     ContactRepository repo;
     if (!db.open(error,path)) return false;
     const auto rows = repo.load(key,error);
+    DevicePreferences prefs;
+    if (!error.isEmpty() || !prefs.load(key,error) || prefs.mic!="mic" ||
+        prefs.speaker!="speaker" || prefs.camera!="camera") return false;
+    if (!prefs.load({"other","1001"},error) || prefs.mic!=automaticDevice) return false;
+    if (!prefs.load({"mock","1002"},error) || prefs.camera!=automaticDevice) return false;
+    prefs.mic = QStringLiteral("");
+    if (!prefs.save(key,error) || !prefs.load(key,error) || !prefs.mic.isEmpty() ||
+        prefs.camera!=automaticDevice) return false;
     return error.isEmpty() && !rows.isEmpty() && rows.first().number=="1002"
         && rows.first().favorite;
 }
 
 int runChecks(MainWindow &w) {
+    using namespace lablink;
+    if (recommendDevice(DeviceKind::Camera,{{2,"ASUS IR camera",{}},{7,"ASUS FHD webcam",{}}}).id!=7 ||
+        recommendDevice(DeviceKind::Camera,{{4,"Integrated IR Camera",{}},{3,"Integrated Camera",{}},
+            {1,"OBS Virtual Camera",{}}}).id!=3 ||
+        recommendDevice(DeviceKind::Camera,{{3,"红外摄像头",{}},{6,"USB 摄像头",{}}}).id!=6 ||
+        recommendDevice(DeviceKind::Microphone,{{1,"立体声混音 (Realtek)",{}},{9,"麦克风阵列 (Realtek)",{}}}).id!=9 ||
+        recommendDevice(DeviceKind::Microphone,{{3,"Stereo Mix",{}},{8,"Microphone Array (Intel SST)",{}}}).id!=8 ||
+        recommendDevice(DeviceKind::Speaker,{{2,"Speakers",{}}}).id!=-2 ||
+        recommendDevice(DeviceKind::Camera,{}).id!=-1 ||
+        recommendDevice(DeviceKind::Camera,{{4,"IR Camera",{}}}).id!=-1) return 66;
     auto wait = [&](int ms) {
         QEventLoop loop;
         QTimer::singleShot(ms,&loop,&QEventLoop::quit);
         loop.exec();
     };
+    auto nav = w.findChild<QToolButton*>("settingsNav");
+    {
+        MainWindow live(true);
+        live.show();
+        live.findChild<QToolButton*>("recentNav")->click();
+        live.setBusy(true);
+        live.answer->show();
+        live.cancel->show();
+        if (!live.answer->isVisible() || !live.cancel->isVisible() || !live.status->isVisible()) return 74;
+        live.findChild<QToolButton*>("settingsNav")->click();
+        live.mute->show();
+        if (!live.mute->isVisible() || !live.cancel->isVisible() ||
+            live.findChild<QPushButton*>("micTest")->isEnabled()) return 75;
+        live.setBusy(false);
+    }
+    nav->click();
+    auto settings = w.findChild<QWidget*>("devicePage");
+    auto mic = settings->findChild<QComboBox*>("micDevice");
+    auto preview = settings->findChild<QPushButton*>("cameraTest");
+    auto meter = settings->findChild<QProgressBar*>();
+    if (mic->currentData()!=automaticDevice || mic->currentData(Qt::UserRole+1).toInt()!=0) return 67;
+    w.grab().save("devices-preview.png");
+    mic->setCurrentIndex(2);
+    settings->findChild<QPushButton*>("micTest")->click();
+    wait(180);
+    if (meter->value()<=0) return 60;
+    preview->click();
+    if (meter->value()!=0 || preview->text()!="停止预览") return 61;
+    settings->findChild<QPushButton*>("saveDevices")->click();
+    if (!settings->isVisible() || settings->isWindow() || !nav->isChecked()) return 62;
+    nav->click();
+    if (mic->currentData()!="mock-mic" || preview->text()!="开启预览") return 63;
+    mic->setCurrentIndex(0);
+    settings->findChild<QPushButton*>("cancelDevice")->click();
+    nav->click();
+    if (mic->currentData()!="mock-mic") return 64;
+    preview->click();
+    w.setBusy(true);
+    if (!settings->isVisible() || preview->isEnabled() || mic->isEnabled()) return 65;
+    w.setBusy(false);
+    DevicePreferences missing;
+    missing.mic="absent/mic";
+    QString deviceError;
+    if (!missing.save({"mock","1001"},deviceError)) return 68;
+    w.setIdentity("1001","mock");
+    nav->click();
+    if (mic->currentData()!=missing.mic || mic->currentData(Qt::UserRole+1).toInt()!=0) return 69;
+    settings->findChild<QComboBox*>("speakerDevice")->setCurrentIndex(1);
+    settings->findChild<QPushButton*>("saveDevices")->click();
+    if (!missing.load({"mock","1001"},deviceError) || missing.mic!="absent/mic" ||
+        !missing.speaker.isEmpty()) return 70;
+    auto contacts = w.findChild<QToolButton*>("contactsNav");
+    auto recent = w.findChild<QToolButton*>("recentNav");
+    contacts->click();
     w.audio->click();
     if (w.call.state != MockCall::Idle) return 1;
     auto list = w.findChild<QListWidget *>("members"); if (!list || list->count()<2) return 14;
@@ -75,17 +150,41 @@ int runChecks(MainWindow &w) {
     if (w.call.state != MockCall::Ringing) return 2;
     wait(1300);
     if (w.call.state != MockCall::Connected || w.video->isVisible()) return 3;
+    auto browse = [&]{
+        recent->click();
+        auto table = w.findChild<QTableWidget*>("historyTable");
+        if (!table->isVisible() || !recent->isChecked() || !w.cancel->isVisible()) return false;
+        table->selectRow(0);
+        if (w.findChild<QPushButton*>("redial")->isEnabled()) return false;
+        nav->click();
+        if (!settings->isVisible() || !nav->isChecked() || preview->isEnabled() || !w.cancel->isVisible()) return false;
+        w.grab().save("in-call-settings.png");
+        contacts->click();
+        search->setText("1003");
+        list->itemClicked(list->item(1));
+        search->clear();
+        return list->isVisible() && w.number->text()=="1002" && w.call.state==MockCall::Connected;
+    };
+    if (!browse()) return 71;
+    recent->click();
     w.cancel->click();
+    if (w.findChild<QTableWidget*>("historyTable")->rowCount()!=2) return 72;
+    contacts->click();
     w.dialVideo->click();
     wait(2250);
     if (!w.video->isVisible()) return 4;
+    if (!w.video->isWindow() || w.video->isModal() || !browse() || !w.video->isVisible()) return 73;
     w.video->grab().save("video-preview.png");
-    for (auto id : {"micButton","camera","hangButton"}) {
+    for (auto id : {"micButton","camera","hangButton","speakerButton"}) {
         auto control = w.video->findChild<QPushButton *>(id);
         if (!control || control->icon().isNull()) return 12;
     }
     w.video->mic->click();
     if (!w.video->mic->isChecked()) return 13;
+    w.video->speaker->click();
+    if (!w.video->speaker->isChecked() || !w.video->mic->isChecked()) return 76;
+    w.video->speaker->click();
+    if (w.video->speaker->isChecked() || !w.video->mic->isChecked()) return 77;
     auto full = w.video->findChild<QPushButton*>("fullButton");
     auto shortcut = w.video->findChild<QShortcut*>();
     if (!full || !shortcut || shortcut->key()!=QKeySequence(Qt::Key_F11)) return 30;
@@ -94,7 +193,9 @@ int runChecks(MainWindow &w) {
     shortcut->activated();
     if (w.video->isFullScreen()) return 32;
     w.video->camera->click();
-    if (w.video->camera->isChecked()) return 5;
+    if (w.video->camera->isChecked() || w.video->camera->text()!="打开摄像头") return 5;
+    w.video->camera->click();
+    if (w.video->camera->text()!="关闭摄像头") return 78;
     w.video->findChild<QPushButton*>("hangButton")->click();
     if (!w.audio->isEnabled()) return 6;
     {
@@ -108,6 +209,9 @@ int runChecks(MainWindow &w) {
         live.grab().save("video-live-preview.png");
         live.resize(560,400);
         QApplication::processEvents();
+        auto hang = live.findChild<QPushButton*>("hangButton");
+        if (live.camera->y()>=live.mic->y() || live.mic->x()>=hang->x() ||
+            hang->x()>=live.speaker->x()) return 79;
         const QRect inset(live.preview->mapTo(live.remote->parentWidget(),QPoint()),live.preview->size());
         if (!live.remote->geometry().contains(inset) || live.mic->geometry().intersects(live.camera->geometry()))
             return 33;
@@ -134,13 +238,13 @@ int runChecks(MainWindow &w) {
     w.history.finish(487);
     w.history.finish(487);
     w.findChild<QToolButton*>("recentNav")->click();
-    auto dialog = w.findChild<QDialog*>("historyDialog");
+    auto dialog = w.findChild<QWidget*>("historyPage");
     auto table = dialog->findChild<QTableWidget*>("historyTable");
     auto redial = dialog->findChild<QPushButton*>("redial");
     auto filter = dialog->findChild<QComboBox*>("historyFilter");
     auto query = dialog->findChild<QLineEdit*>("historySearch");
     if (!dialog->isVisible() || table->rowCount()!=7) return 41;
-    dialog->grab().save("history-preview.png");
+    w.grab().save("history-preview.png");
     filter->setCurrentIndex(1);
     int missed = -1;
     for (int i=0;i<table->rowCount();++i) {

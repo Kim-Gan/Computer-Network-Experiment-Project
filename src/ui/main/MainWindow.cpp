@@ -1,4 +1,5 @@
-#include "ui/history/HistoryDialog.h"
+#include "ui/history/HistoryPage.h"
+#include "ui/settings/DevicePage.h"
 #include "ui_MainWindow.h"
 #include "MainWindow.h"
 #include "ui/video/VideoWindow.h"
@@ -83,6 +84,7 @@ MainWindow::MainWindow(bool live) {
     });
     if (!live) loadContacts({"mock","1001"});
     connect(list,&QListWidget::itemClicked,this,[this](QListWidgetItem *item){
+        if (inCall) return;
         number->setText(item->data(Qt::UserRole).toString());
     });
     connect(clear,&QPushButton::clicked,this,[this]{number->clear(); number->setFocus();});
@@ -99,11 +101,6 @@ MainWindow::MainWindow(bool live) {
     };
     connect(number,&QLineEdit::textChanged,this,refresh);
     refresh("");
-    connect(&call,&MockCall::changed,this,[this,side,clear](QString){
-        side->setEnabled(call.state==MockCall::Idle);
-        clear->setEnabled(call.state==MockCall::Idle);
-    });
-
     for (auto button : {ui.contactsNav, ui.dialNav, ui.recentNav}) {
         button->setIcon(QIcon(":/icons/" + button->objectName() + ".svg"));
     }
@@ -114,21 +111,63 @@ MainWindow::MainWindow(bool live) {
     });
     }
     auto contacts = ui.contactsNav;
-    contacts->setCheckable(true);
+    auto content = new QVBoxLayout;
+    content->setSpacing(0);
+    ui.rootLayout->removeWidget(ui.contactsPage);
+    ui.rootLayout->addLayout(content,1);
+    pages = new QStackedWidget(this);
+    pages->addWidget(ui.contactsPage);
+    content->addWidget(pages,1);
+    dialNav = ui.dialNav;
+    dialLayout = ui.dialLayout;
+    callBar = new QFrame(this);
+    callBar->setObjectName("callBar");
+    auto bar = new QHBoxLayout(callBar);
+    bar->setContentsMargins(20,10,20,10);
+    bar->addWidget(cancel);
+    statusIndex = dialLayout->indexOf(status);
+    callBar->hide();
+    content->addWidget(callBar);
+    auto navigation = new QButtonGroup(this);
+    for (auto button : {contacts,dialNav,ui.recentNav}) {
+        navigation->addButton(button);
+        button->setCheckable(true);
+    }
     contacts->setChecked(true);
     connect(contacts,&QToolButton::clicked,this,[=]{
-        contacts->setChecked(true);
+        pages->setCurrentIndex(0);
         group->setCurrentIndex(0);
         favorites->setChecked(false);
         search->clear();
         search->setFocus();
     });
     connect(ui.dialNav,&QToolButton::clicked,this,[this]{
-        number->clear();
-        number->setFocus();
+        showDialer();
+        if (!inCall) number->clear();
     });
-    historyDialog = new HistoryDialog(this);
-    connect(ui.recentNav,&QToolButton::clicked,historyDialog,&HistoryDialog::display);
+    historyPage = new HistoryPage(this);
+    settings = new DevicePage(this);
+    auto devices = new QToolButton(ui.navigation);
+    devices->setObjectName("settingsNav");
+    devices->setText("设置");
+    devices->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    devices->setFixedSize(52,60);
+    devices->setIconSize({22,22});
+    devices->setIcon(QIcon(":/icons/settingsNav.svg"));
+    ui.navLayout->insertWidget(ui.navLayout->count()-1,devices);
+    navigation->addButton(devices);
+    devices->setCheckable(true);
+    pages->addWidget(historyPage);
+    pages->addWidget(settings);
+    connect(devices,&QToolButton::clicked,this,[this]{
+        if (pages->currentWidget()!=settings) settings->display();
+        pages->setCurrentWidget(settings);
+    });
+    if (!live) settings->configure({"mock","1001"},-1);
+    connect(ui.recentNav,&QToolButton::clicked,this,[this]{
+        historyPage->display();
+        pages->setCurrentWidget(historyPage);
+    });
     if (live) {
         ui.responseCaption->hide();
         result->hide();
@@ -140,18 +179,16 @@ MainWindow::MainWindow(bool live) {
         ui.footer->addWidget(logout);
         answer = new QPushButton("接听");
         mute = new QPushButton("静音");
-        ui.actions->insertWidget(0,answer);
-        ui.actions->insertWidget(1,mute);
+        bar->insertWidget(0,answer);
+        bar->insertWidget(1,mute);
         answer->hide();
         mute->hide();
         connect(number,&QLineEdit::returnPressed,audio,&QPushButton::click);
         return;
     }
     history.setAccount({"mock","1001"});
-    connect(&call,&MockCall::changed,this,[this,nav=ui.navigation]{
-        nav->setEnabled(call.state==MockCall::Idle);
+    connect(&call,&MockCall::changed,this,[this]{
         if (call.state==MockCall::Dialing) {
-            historyDialog->hide();
             history.begin(call.number,false,call.video);
         } else if (call.state==MockCall::Connected) history.answered();
         else if (call.state==MockCall::Idle)
@@ -174,6 +211,7 @@ MainWindow::MainWindow(bool live) {
     connect(&call,&MockCall::changed,this,[this](QString text){
         bool idle = call.state == MockCall::Idle;
         bool connected = call.state == MockCall::Connected;
+        setBusy(!idle);
         number->setEnabled(idle);
         result->setEnabled(idle);
         audio->setEnabled(idle);
@@ -250,13 +288,17 @@ QString MainWindow::contactNameFor(const QString& peer) const {
     return {};
 }
 
-void MainWindow::hideEvent(QHideEvent* event) {
-    historyDialog->hide();
-    QWidget::hideEvent(event);
+void MainWindow::showDialer() {
+    pages->setCurrentIndex(0);
+    dialNav->setChecked(true);
+    if (!inCall) number->setFocus();
 }
 
-void MainWindow::setIdentity(const QString& extension, const QString& server) {
-    historyDialog->hide();
+void MainWindow::setIdentity(const QString& extension, const QString& server, int accountId) {
+    pages->setCurrentIndex(0);
+    findChild<QToolButton*>("contactsNav")->setChecked(true);
+    setBusy(false);
+    settings->configure({server,extension},accountId);
     history.setAccount({server,extension});
     loadContacts({server,extension});
     findChild<QLabel*>("accountLabel")->setText("本机分机   " + extension);
@@ -266,9 +308,20 @@ void MainWindow::setIdentity(const QString& extension, const QString& server) {
 }
 
 void MainWindow::setBusy(bool busy) {
-    if (busy && historyDialog->isVisible()) historyDialog->hide();
-    for (auto id : {"navigation","side","clearButton"})
-        findChild<QWidget*>(id)->setEnabled(!busy);
-    logout->setEnabled(!busy);
+    if (busy==inCall) return;
+    inCall = busy;
+    settings->setBusy(busy);
+    historyPage->setBusy(busy);
+    findChild<QPushButton*>("clearButton")->setEnabled(!busy);
+    if (busy) {
+        static_cast<QHBoxLayout*>(callBar->layout())->insertWidget(0,status,1);
+        status->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
+    } else {
+        dialLayout->insertWidget(statusIndex,status);
+        status->setAlignment(Qt::AlignCenter);
+    }
+    callBar->setVisible(busy);
+    status->show();
+    if (logout) logout->setEnabled(!busy);
     dialVideo->setVisible(!busy);
 }

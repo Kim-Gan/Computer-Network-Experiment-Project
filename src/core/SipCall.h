@@ -22,7 +22,7 @@ public:
     // Retain transient states across callbacks within a single poll.
     bool wasConnected = false, rejectedLocally = false;
     int code = 0;
-    bool video = false, sending = true;
+    bool video = false, sending = true, speakerMuted = false;
     int remoteSlot = -1, encoderSlot = -1;
     unsigned mediaRevision = 0;
 
@@ -61,12 +61,19 @@ public:
         }
     }
 #if PJMEDIA_HAS_VIDEO
-    void toggleVideoSending() {
+    void toggleCamera() {
         vidSetStream(sending ? PJSUA_CALL_VID_STRM_STOP_TRANSMIT :
                      PJSUA_CALL_VID_STRM_START_TRANSMIT, pj::CallVidSetStreamParam());
         sending = !sending;
     }
 #endif
+    void toggleSpeaker() {
+        auto audio = getAudioMedia(-1);
+        auto& playback = pj::Endpoint::instance().audDevManager().getPlaybackDevMedia();
+        if (speakerMuted) audio.startTransmit(playback);
+        else audio.stopTransmit(playback);
+        speakerMuted = !speakerMuted;
+    }
     void toggleMute() {
         muted = !muted;
         try { routeMic(); }
@@ -101,7 +108,8 @@ public:
                 if (stream.type != PJMEDIA_TYPE_AUDIO ||
                     stream.status != PJSUA_CALL_MEDIA_ACTIVE) continue;
                 auto audio = getAudioMedia(stream.index);
-                audio.startTransmit(pj::Endpoint::instance().audDevManager().getPlaybackDevMedia());
+                if (!speakerMuted)
+                    audio.startTransmit(pj::Endpoint::instance().audDevManager().getPlaybackDevMedia());
                 if (!muted) routeMic();
                 audioError = false;
                 break;

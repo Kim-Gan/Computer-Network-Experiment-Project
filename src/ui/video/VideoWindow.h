@@ -7,7 +7,7 @@ public:
     explicit VideoWindow(QWidget *owner, bool live = false);
     void start(QString number);
     QLabel *remote, *preview;
-    QPushButton *camera, *mic;
+    QPushButton *camera, *mic, *speaker;
 protected:
     void changeEvent(QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
