@@ -38,11 +38,18 @@ public:
     }
     void stop() {
         if (ended || stopping) return;
-        if (incoming) { reply(PJSIP_SC_BUSY_HERE); return; }
-        pj::CallOpParam op;
-        hangup(op);
-        cancelled = !connected;
+        // PJSUA can dispatch callbacks before hangup() returns.
         stopping = true;
+        const bool pending = !connected;
+        try {
+            if (incoming) { reply(PJSIP_SC_BUSY_HERE); return; }
+            pj::CallOpParam op;
+            hangup(op);
+            cancelled = pending;
+        } catch (...) {
+            stopping = false;
+            throw;
+        }
     }
 #if PJMEDIA_HAS_VIDEO
     void toggleVideoSending() {

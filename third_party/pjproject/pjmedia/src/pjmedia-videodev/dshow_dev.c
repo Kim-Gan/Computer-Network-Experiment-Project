@@ -124,10 +124,10 @@ struct dshow_stream
     pjmedia_vid_dev_cb       vid_cb;                /**< Stream callback.   */
     void                    *user_data;             /**< Application data.  */
 
-    pj_bool_t                quit_flag;
-    pj_bool_t                rend_thread_exited;
-    pj_bool_t                cap_thread_exited;
-    pj_bool_t                cap_thread_initialized;
+    volatile LONG            quit_flag; /* 0 running, 1 stopping, 2 stopped */
+    volatile LONG            callbacks;
+    volatile LONG            destroying;
+    DWORD                    creator_tid;
     void                    *frm_buf;
     unsigned                 frm_buf_size;
 
@@ -673,23 +673,20 @@ static pj_bool_t dshow_register_thread(struct dshow_factory *df)
     return PJ_TRUE;
 }
 
-static void input_cb(void *user_data, IMediaSample *pMediaSample)
+static void deliver_sample(struct dshow_stream *strm, IMediaSample *pMediaSample)
 {
-    struct dshow_stream *strm = (struct dshow_stream*)user_data;
     pjmedia_frame frame = {0};
-
-    if (strm->quit_flag) {
-        strm->cap_thread_exited = PJ_TRUE;
-        return;
-    }
+    long length;
 
     if (!dshow_register_thread(strm->factory))
         return;
-    strm->cap_thread_initialized = 1;
-
     frame.type = PJMEDIA_FRAME_TYPE_VIDEO;
-    IMediaSample_GetPointer(pMediaSample, (BYTE **)&frame.buf);
-    frame.size = IMediaSample_GetActualDataLength(pMediaSample);
+    length = IMediaSample_GetActualDataLength(pMediaSample);
+    if (length <= 0 || length > IMediaSample_GetSize(pMediaSample) ||
+        FAILED(IMediaSample_GetPointer(pMediaSample, (BYTE **)&frame.buf)) ||
+        !frame.buf)
+        return;
+    frame.size = length;
     frame.bit_info = 0;
     frame.timestamp = strm->cap_ts;
     strm->cap_ts.u64 += strm->cap_ts_inc;
@@ -704,6 +701,8 @@ static void input_cb(void *user_data, IMediaSample *pMediaSample)
         stride = strm->frm_buf_size;
         vfd = pjmedia_format_get_video_format_detail(&strm->param.fmt,
                                                      PJ_TRUE);
+        if (!vfd->size.h || vfd->size.h > frame.size / stride)
+            return;
         src_buf += (vfd->size.h - 1) * stride;
 
         for (i = vfd->size.h / 2; i > 0; i--) {
@@ -719,6 +718,15 @@ static void input_cb(void *user_data, IMediaSample *pMediaSample)
         (*strm->vid_cb.capture_cb)(&strm->base, strm->user_data, &frame);
 }
 
+static void input_cb(void *user_data, IMediaSample *sample)
+{
+    struct dshow_stream *s = (struct dshow_stream*)user_data;
+    InterlockedIncrement(&s->callbacks);
+    if (!InterlockedCompareExchange(&s->quit_flag, 0, 0))
+        deliver_sample(s, sample);
+    InterlockedDecrement(&s->callbacks);
+}
+
 /* API: Put frame from stream */
 static pj_status_t dshow_stream_put_frame(pjmedia_vid_dev_stream *strm,
                                           const pjmedia_frame *frame)
@@ -726,13 +734,12 @@ static pj_status_t dshow_stream_put_frame(pjmedia_vid_dev_stream *strm,
     struct dshow_stream *stream = (struct dshow_stream*)strm;
     HRESULT hr;
 
-    if (stream->quit_flag) {
-        stream->rend_thread_exited = PJ_TRUE;
-        return PJ_SUCCESS;
-    }
-
-    hr = SourceFilter_Deliver(stream->dgraph.csource_filter,
-                              frame->buf, (long)frame->size);
+    InterlockedIncrement(&stream->callbacks);
+    hr = S_OK;
+    if (!InterlockedCompareExchange(&stream->quit_flag, 0, 0))
+        hr = SourceFilter_Deliver(stream->dgraph.csource_filter,
+                                  frame->buf, (long)frame->size);
+    InterlockedDecrement(&stream->callbacks);
     if (FAILED(hr))
         return hr;
 
@@ -811,7 +818,7 @@ static pj_status_t create_filter_graph(pjmedia_dir dir,
         }
     }
 
-    IBaseFilter_EnumPins(graph->rend_filter, &pEnum);
+    hr = IBaseFilter_EnumPins(graph->rend_filter, &pEnum);
     if (SUCCEEDED(hr)) {
         // Loop through all the pins
         IPin *pPin = NULL;
@@ -937,22 +944,23 @@ on_error:
 
 static void destroy_filter_graph(struct dshow_stream * stream)
 {
-    if (stream->dgraph.source_filter) {
-        IBaseFilter_Release(stream->dgraph.source_filter);
-        stream->dgraph.source_filter = NULL;
+    /* Detach before calling COM. RemoveFilter may dispatch callbacks. */
+    struct dshow_graph graph = stream->dgraph;
+    pj_bzero(&stream->dgraph, sizeof(stream->dgraph));
+    if (graph.filter_graph) {
+        if (graph.rend_filter)
+            IFilterGraph_RemoveFilter(graph.filter_graph, graph.rend_filter);
+        if (graph.source_filter)
+            IFilterGraph_RemoveFilter(graph.filter_graph, graph.source_filter);
     }
-    if (stream->dgraph.rend_filter) {
-        IBaseFilter_Release(stream->dgraph.rend_filter);
-        stream->dgraph.rend_filter = NULL;
-    }
-    if (stream->dgraph.media_filter) {
-        IMediaFilter_Release(stream->dgraph.media_filter);
-        stream->dgraph.media_filter = NULL;
-    }
-    if (stream->dgraph.filter_graph) {
-        IFilterGraph_Release(stream->dgraph.filter_graph);
-        stream->dgraph.filter_graph = NULL;
-    }
+    if (graph.media_filter)
+        IMediaFilter_Release(graph.media_filter);
+    if (graph.rend_filter)
+        IBaseFilter_Release(graph.rend_filter);
+    if (graph.source_filter)
+        IBaseFilter_Release(graph.source_filter);
+    if (graph.filter_graph)
+        IFilterGraph_Release(graph.filter_graph);
 }
 
 /* API: create stream */
@@ -979,6 +987,7 @@ static pj_status_t dshow_factory_create_stream(
     PJ_ASSERT_RETURN(pool != NULL, PJ_ENOMEM);
 
     strm = PJ_POOL_ZALLOC_T(pool, struct dshow_stream);
+    strm->creator_tid = GetCurrentThreadId();
     pj_memcpy(&strm->param, param, sizeof(*param));
     strm->pool = pool;
     strm->factory = df;
@@ -1111,9 +1120,7 @@ static pj_status_t dshow_stream_start(pjmedia_vid_dev_stream *strm)
     struct dshow_stream *stream = (struct dshow_stream*)strm;
     HRESULT hr;
 
-    stream->quit_flag = PJ_FALSE;
-    stream->cap_thread_exited = PJ_FALSE;
-    stream->rend_thread_exited = PJ_FALSE;
+    InterlockedExchange(&stream->quit_flag, 0);
 
     hr = IMediaFilter_Run(stream->dgraph.media_filter, 0);
     if (FAILED(hr)) {
@@ -1133,24 +1140,44 @@ static pj_status_t dshow_stream_start(pjmedia_vid_dev_stream *strm)
 static pj_status_t dshow_stream_stop(pjmedia_vid_dev_stream *strm)
 {
     struct dshow_stream *stream = (struct dshow_stream*)strm;
-    unsigned i;
+    HRESULT hr = S_OK;
 
-    stream->quit_flag = PJ_TRUE;
-    if (stream->cap_thread_initialized) {
-        for (i=0; !stream->cap_thread_exited && i<100; ++i)
-            pj_thread_sleep(10);
-    }
-    if (stream->param.dir & PJMEDIA_DIR_RENDER) {
-        for (i=0; !stream->rend_thread_exited && i<100; ++i)
-            pj_thread_sleep(10);
-    }
-
+    /* Stop delivery before draining callbacks. A "quit" sample is not
+     * guaranteed to arrive, nor does one prove earlier callbacks returned. */
+    LONG prior = InterlockedCompareExchange(&stream->quit_flag, 1, 0);
+    if (prior != 0)
+        return prior == 2 ? PJ_SUCCESS : PJ_EBUSY;
     if (stream->dgraph.media_filter)
-        IMediaFilter_Stop(stream->dgraph.media_filter);
+    {
+        hr = IMediaFilter_Stop(stream->dgraph.media_filter);
+        if (FAILED(hr)) {
+            PJ_LOG(1, (THIS_FILE, "Graph stop failed: 0x%lx", (unsigned long)hr));
+            InterlockedExchange(&stream->quit_flag, 0);
+            return PJ_EUNKNOWN;
+        }
+    }
+    while (InterlockedCompareExchange(&stream->callbacks, 0, 0))
+        pj_thread_sleep(1);
+    InterlockedExchange(&stream->quit_flag, 2);
 
     PJ_LOG(4, (THIS_FILE, "Stopping dshow video stream"));
 
     return PJ_SUCCESS;
+}
+
+/* The passive port's last ref can drop on the conference clock thread.
+ * Release capture COM objects on the caller before handing off that ref.
+ * Only used for final shutdown, never for a restartable stream stop. */
+void pjmedia_dshow_close_capture(pjmedia_vid_dev_stream *strm)
+{
+    struct dshow_stream *stream = (struct dshow_stream*)strm;
+    if (!strm || strm->op != &stream_op ||
+        stream->param.dir != PJMEDIA_DIR_CAPTURE)
+        return;
+    PJ_LOG(4, (THIS_FILE, "Closing capture graph: created=%lu closing=%lu",
+               stream->creator_tid, GetCurrentThreadId()));
+    if (dshow_stream_stop(strm) == PJ_SUCCESS)
+        destroy_filter_graph(stream);
 }
 
 /* API: Destroy stream. */
@@ -1160,7 +1187,12 @@ static pj_status_t dshow_stream_destroy(pjmedia_vid_dev_stream *strm)
 
     PJ_ASSERT_RETURN(stream != NULL, PJ_EINVAL);
 
-    dshow_stream_stop(strm);
+    if (InterlockedExchange(&stream->destroying, 1))
+        return PJ_SUCCESS;
+    if (dshow_stream_stop(strm) != PJ_SUCCESS) {
+        InterlockedExchange(&stream->destroying, 0);
+        return PJ_EUNKNOWN;
+    }
     destroy_filter_graph(stream);
 
     pj_pool_release(stream->pool);

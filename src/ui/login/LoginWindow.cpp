@@ -180,7 +180,12 @@ class LoginWindow final : public QWidget {
                 acc->dial(id.toStdString(), server.text().trimmed().toStdString(), video);
             } else if (call && !call->ended) {
                 if (button == &accept && call->incoming) call->reply(PJSIP_SC_OK);
-                if (button == &stop) call->stop();
+                if (button == &stop) {
+#if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
+                    if (call->video) clearVideo();
+#endif
+                    call->stop();
+                }
                 if (button == &mute && call->connected) call->toggleMute();
 #if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
                 if (button == phone.video->camera && call->connected && !call->stopping) {
