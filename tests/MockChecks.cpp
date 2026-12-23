@@ -109,6 +109,11 @@ int runChecks(MainWindow &w) {
     auto list = w.findChild<QListWidget *>("members"); if (!list || list->count()<2) return 14;
     auto search = w.findChild<QFrame *>("side")->findChild<QLineEdit *>();
     search->setText("1002");
+    w.setPresence("1002",Presence::Busy);
+    if (!list->item(0)->toolTip().contains("忙碌")) return 80;
+    w.setPresence("1002",Presence::Unknown);
+    if (!list->item(0)->toolTip().contains("未知")) return 81;
+    w.setPresence("1002",Presence::Online);
     if (list->item(0)->isHidden() || !list->item(1)->isHidden()) return 9;
     list->itemClicked(list->item(0));
     if (w.number->text() != "1002") return 10;
@@ -126,6 +131,7 @@ int runChecks(MainWindow &w) {
     only->setChecked(true);
     if (list->item(0)->isHidden() || !list->item(2)->isHidden()) return 24;
     w.setIdentity("1003","mock");
+    if (!w.contactNumbers().contains("1001") || w.contactNumbers().contains("1003")) return 82;
     only->setChecked(true);
     if (!list->item(0)->isHidden()) return 25;
     w.setIdentity("1001","other");

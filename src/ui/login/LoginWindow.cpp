@@ -1,6 +1,7 @@
 #include "SipEngine.h"
 #ifdef LABLINK_INTEGRATED
 #include "ui/main/MainWindow.h"
+#include "contacts/PresenceMonitor.h"
 #include "ui/video/VideoWindow.h"
 #include "ui/video/VideoSink.h"
 #endif
@@ -28,6 +29,8 @@ class LoginWindow final : public QWidget {
     bool closing = false;
 #ifdef LABLINK_INTEGRATED
     MainWindow phone{true};
+    lablink::PresenceMonitor presence;
+    QElapsedTimer presenceClock;
     QLineEdit& number = *phone.number;
     QLabel& callStatus = *phone.status;
     QPushButton &dial = *phone.audio, &accept = *phone.answer,
@@ -222,10 +225,14 @@ class LoginWindow final : public QWidget {
 #ifdef LABLINK_INTEGRATED
         if (state == State::Online) {
             phone.setIdentity(extension.text().trimmed(), server.text().trimmed(),engine.account()->getId());
+            presence.start(*engine.account(),server.text().trimmed(),extension.text().trimmed(),
+                           phone.contactNumbers());
+            presenceClock.start();
             refreshPhone();
             phone.show();
             hide();
         } else {
+            presence.clear();
             show();
             phone.hide();
         }
@@ -248,6 +255,7 @@ class LoginWindow final : public QWidget {
 
     void finish(const QString& message, bool error = true) {
 #ifdef LABLINK_INTEGRATED
+        presence.clear();
         phone.hide();
         phone.history.finish(0,false,false,true);
 #endif
@@ -307,6 +315,14 @@ class LoginWindow final : public QWidget {
                 else finish("注册已失效，请重新登录。");
             } else if (phase == State::Online) {
                 refreshPhone();
+#ifdef LABLINK_INTEGRATED
+                if (presenceClock.elapsed()>=500) {
+                    presenceClock.restart();
+                    presence.refresh([this](const QString& number,lablink::Presence state){
+                        phone.setPresence(number,state);
+                    });
+                }
+#endif
             } else if (phase != State::Online && elapsed.elapsed() > 15000) {
                 finish(phase == State::Unregistering ? "注销超时，未收到服务器确认。" :
                        "登录超时，请检查虚拟机和服务器地址。");

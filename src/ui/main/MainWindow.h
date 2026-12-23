@@ -2,6 +2,7 @@
 #include <QWidget>
 #include "mock/MockCall.h"
 #include "contacts/ContactRepository.h"
+#include "contacts/Presence.h"
 #include "history/CallHistory.h"
 class HistoryPage;
 class DevicePage;
@@ -18,6 +19,8 @@ public:
     void showDialer();
     void setBusy(bool busy);
     QString contactNameFor(const QString& peer) const;
+    QStringList contactNumbers() const;
+    void setPresence(const QString& peer,lablink::Presence state);
     MockCall call;
     lablink::CallHistory history;
     VideoWindow *video = nullptr;

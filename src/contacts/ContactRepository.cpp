@@ -25,14 +25,27 @@ static bool initialize(QSqlDatabase db, const QString& server, QString& error) {
     }
     q.addBindValue(server);
     if (!q.exec()) { error = q.lastError().text(); return false; }
-    if (q.next()) return true;
+    const bool existing = q.next();
+    q.finish();
+    if (existing) {
+        // Only extend the original five-member sample directory.
+        q.prepare("SELECT number,name FROM contacts WHERE server=? ORDER BY number");
+        q.addBindValue(server);
+        if (!q.exec()) { error=q.lastError().text(); return false; }
+        for (const auto& c : examples)
+            if (!q.next() || q.value(0)!=c.number || q.value(1)!=c.name) return true;
+        if (q.next()) return true;
+        q.finish();
+    }
     if (!db.transaction()) { error = db.lastError().text(); return false; }
     if (!q.prepare("INSERT INTO contacts(server,number,name,research_group) VALUES(?,?,?,?)")) {
         error = q.lastError().text();
         db.rollback();
         return false;
     }
-    for (const auto& c : examples) {
+    auto seed = existing ? QList<Contact>{} : examples;
+    seed.append(Contact{"1001","成员 1001","网络通信组"});
+    for (const auto& c : seed) {
         q.bindValue(0,server);
         q.bindValue(1,c.number);
         q.bindValue(2,c.name);
@@ -62,9 +75,10 @@ QList<Contact> ContactRepository::load(const AccountKey& key, QString& error) {
     q.prepare(R"(SELECT c.number,c.name,c.research_group,f.number IS NOT NULL
         FROM contacts c LEFT JOIN favorites f
         ON c.server=f.server AND c.number=f.number AND f.extension=?
-        WHERE c.server=? ORDER BY c.number)");
+        WHERE c.server=? AND c.number<>? ORDER BY c.number)");
     q.addBindValue(key.extension);
     q.addBindValue(key.server);
+    q.addBindValue(key.extension);
     if (!q.exec()) { error = q.lastError().text(); return examples; }
     QList<Contact> contacts;
     while (q.next())

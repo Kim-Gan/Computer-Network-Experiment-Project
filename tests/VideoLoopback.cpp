@@ -1,5 +1,6 @@
 #include "SipCall.h"
 #include "media/DeviceManager.h"
+#include "contacts/PresenceMonitor.h"
 #include "ui/video/VideoSink.h"
 #include <QApplication>
 #include <QElapsedTimer>
@@ -64,6 +65,32 @@ int main(int argc, char** argv) try {
     LoopAccount account;
     account.create(ac,true);
     if (!camera) {
+        using namespace lablink;
+        PresenceMonitor monitor;
+        if (!PresenceMonitor::activeDialog("confirmed") || !PresenceMonitor::activeDialog("early") ||
+            PresenceMonitor::activeDialog("terminated")) return 31;
+        auto before = pjsua_get_buddy_count();
+        monitor.start(account,QString::fromStdString(ep.transportGetInfo(transport).localName),
+                      "1001",{"1001","1002","1002","invalid"});
+        if (pjsua_get_buddy_count()!=before+2) return 32;
+        Presence observed = Presence::Unknown;
+        for (auto expected : {Presence::Online,Presence::Busy,Presence::Offline,Presence::Online}) {
+            pj::PresenceStatus state;
+            state.status = expected==Presence::Offline ? PJSUA_BUDDY_STATUS_OFFLINE : PJSUA_BUDDY_STATUS_ONLINE;
+            state.activity = expected==Presence::Busy ? PJRPID_ACTIVITY_BUSY : PJRPID_ACTIVITY_UNKNOWN;
+            state.note = expected==Presence::Busy ? "Busy" : "";
+            account.setOnlineStatus(state);
+            QElapsedTimer timeout;
+            timeout.start();
+            while (timeout.elapsed()<3000 && observed!=expected) {
+                ep.libHandleEvents(10);
+                monitor.refresh([&](const QString& id,Presence p){ if (id=="1002") observed=p; });
+            }
+            std::printf("Presence expected=%d observed=%d\n",int(expected),int(observed));
+            if (observed!=expected) return 33;
+        }
+        monitor.clear();
+        if (pjsua_get_buddy_count()!=before) return 34;
         lablink::DeviceManager devices;
         // Apply the same preference path as the client, using synthetic media.
         for (int id : {int(PJMEDIA_VID_DEFAULT_CAPTURE_DEV),int(ac.videoConfig.defaultCaptureDevice)}) {

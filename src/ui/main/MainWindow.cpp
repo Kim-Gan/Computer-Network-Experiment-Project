@@ -6,7 +6,39 @@
 #include <QtWidgets>
 
 namespace {
-enum ContactRole { Number = Qt::UserRole, Name, Group, Favorite };
+enum ContactRole { Number = Qt::UserRole, Name, Group, Favorite, Availability };
+using lablink::Presence;
+struct Badge { QString label; QColor color; };
+Badge badge(Presence state) {
+    switch (state) {
+    case Presence::Online: return {"在线",QColor("#08745d")};
+    case Presence::Offline: return {"离线",QColor("#63758a")};
+    case Presence::Busy: return {"忙碌",QColor("#bd3a48")};
+    default: return {"未知",QColor("#66768e")};
+    }
+}
+class MemberDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index) const override {
+        auto content = option;
+        content.rect.adjust(0,0,-58,0);
+        QStyledItemDelegate::paint(painter,content,index);
+        auto state = static_cast<Presence>(index.data(Availability).toInt());
+        auto b = badge(state);
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        auto center = QPoint(option.rect.right()-45,option.rect.center().y());
+        painter->setPen(b.color);
+        if (state!=Presence::Unknown) painter->setBrush(b.color);
+        painter->drawEllipse(center,3,3);
+        auto font = option.font;
+        font.setPixelSize(13);
+        painter->setFont(font);
+        painter->drawText(QRect(center.x()+8,center.y()-12,36,24),Qt::AlignVCenter,b.label);
+        painter->restore();
+    }
+};
 static QPixmap portrait(QString initial, QColor color){
     QPixmap pix(192,192);
     pix.fill(Qt::transparent);
@@ -49,6 +81,7 @@ MainWindow::MainWindow(bool live) {
     auto side = ui.side;
     auto clear = ui.clearButton;
     auto list = ui.members;
+    list->setItemDelegate(new MemberDelegate(list));
     auto search = ui.searchEdit;
     auto avatar = ui.avatar;
     auto name = ui.contactName;
@@ -237,6 +270,7 @@ void MainWindow::loadContacts(const lablink::AccountKey& account) {
     const auto rows = repository.load(account,error);
     const QStringList colors{"#4267bc","#168478","#8655a5","#bc614c","#397991"};
     for (const auto& c : rows) {
+        if (c.number==account.extension) continue;
         if (group->findText(c.group)<0) group->addItem(c.group);
         const QColor color(colors[list->count()%colors.size()]);
         auto item = new QListWidgetItem(list);
@@ -246,6 +280,14 @@ void MainWindow::loadContacts(const lablink::AccountKey& account) {
         item->setData(Name,c.name);
         item->setData(Group,c.group);
         item->setData(Favorite,c.favorite);
+        auto state = Presence::Unknown;
+        if (account.server=="mock") {
+            if (c.number=="1002" || c.number=="1005") state=Presence::Online;
+            if (c.number=="1003") state=Presence::Busy;
+            if (c.number=="1004") state=Presence::Offline;
+        }
+        item->setData(Availability,int(state));
+        item->setToolTip(c.name+" · "+c.number+" · "+badge(state).label);
         displayContact(item);
     }
     favoritesAvailable = error.isEmpty();
@@ -277,6 +319,24 @@ void MainWindow::filterContacts() {
     bool valid = item && !item->isHidden() && favoritesAvailable;
     star->setEnabled(valid);
     star->setText(valid && item->data(Favorite).toBool() ? "★ 取消收藏" : "☆ 收藏联系人");
+}
+
+QStringList MainWindow::contactNumbers() const {
+    auto list = findChild<QListWidget*>("members");
+    QStringList numbers;
+    for (int i=0;i<list->count();++i) numbers.append(list->item(i)->data(Number).toString());
+    return numbers;
+}
+
+void MainWindow::setPresence(const QString& peer,Presence state) {
+    auto list = findChild<QListWidget*>("members");
+    for (int i=0;i<list->count();++i) {
+        auto item = list->item(i);
+        if (item->data(Number).toString()!=peer) continue;
+        item->setData(Availability,int(state));
+        item->setToolTip(item->data(Name).toString()+" · "+peer+" · "+badge(state).label);
+        return;
+    }
 }
 
 QString MainWindow::contactNameFor(const QString& peer) const {
