@@ -1,8 +1,41 @@
 #include "ui/main/MainWindow.h"
 #include "ui/video/VideoWindow.h"
 #include <QtWidgets>
+#include <map>
 #include "ui/call/VoiceCallWindow.h"
+#include "ui/call/CallMessage.h"
+
+static int checkCallOutcomes() {
+    using Progress = lablink::CallProgress;
+    using End = Progress::LocalEnd;
+    using namespace std::chrono_literals;
+    Progress p;
+    const auto start = Progress::Clock::now();
+    if (p.expired(start+60s)) return 40;
+    p.startDial(start);
+    if (p.expired(start+29999ms) || !p.expired(start+30s)) return 41;
+    p.local = End::Timeout;
+    if (p.expired(start+31s) || !callMessage(p,487).contains("30 秒")) return 42;
+    p.local = End::Cancel;
+    if (callMessage(p,487) != "已取消呼叫") return 43;
+    p = {};
+    p.inbound = true;
+    if (p.expired(start+60s) || callMessage(p,487) != "对方已取消呼叫") return 44;
+    p.local = End::Decline;
+    if (callMessage(p,603) != "已拒接来电") return 45;
+    p = {};
+    for (const auto& test : std::map<int,QString>{{404,"分机"},{408,"超时"},{480,"暂时不可用"},
+            {486,"忙线或已拒接"},{488,"协商失败"},{600,"忙线"},{603,"已拒绝"},{599,"599"}}) {
+        if (!callMessage(p,test.first).contains(test.second)) return 46;
+    }
+    p.startDial(start);
+    p.confirm();
+    if (p.expired(start+31s) || callMessage(p,200) != "通话已结束") return 47;
+    return 0;
+}
+
 int runChecks(MainWindow &w) {
+    if (int error = checkCallOutcomes()) return error;
     auto wait = [&](int ms) {
         QEventLoop loop;
         QTimer::singleShot(ms,&loop,&QEventLoop::quit);
@@ -27,9 +60,17 @@ int runChecks(MainWindow &w) {
     popup.present("1002",false,false);
     wait(1750);
     if (!popup.isVisible() || popup.hangup()->text() != "取消呼叫" || stops != 2) return 35;
-    popup.finishCall("通话已结束","00:13");
-    wait(1750);
-    if (popup.isVisible() || stops != 2) return 36;
+    popup.showFailure("对方已拒绝",false);
+    if (popup.findChild<QLabel*>("invite")->text() != "对方已拒绝" ||
+        popup.primary()->text() != "重新拨号" || popup.hangup()->text() != "关闭") return 37;
+    wait(2250);
+    if (!popup.isVisible() || stops != 2 || popup.lastTarget() != "1002") return 36;
+    popup.close();
+    popup.present("1999",true,false);
+    popup.showFailure("未找到分机，请检查号码",true);
+    if (!popup.wasVideo() || popup.primary()->text() != "修改号码") return 38;
+    popup.close();
+    if (popup.isVisible() || stops != 2) return 39;
     w.audio->click();
     if (w.call.state != MockCall::Idle) return 1;
     auto list = w.findChild<QListWidget *>("members"); if (!list || list->count()<2) return 14;

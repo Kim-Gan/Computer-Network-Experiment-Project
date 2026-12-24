@@ -9,6 +9,7 @@ VoiceCallWindow::VoiceCallWindow(QWidget* parent) : QDialog(parent) {
     ui.actions->setSpacing(12);
     ui.content->setStretch(0,2);
     ui.content->setStretch(4,1);
+    ui.invite->setWordWrap(true);
     ui.caller->setTextFormat(Qt::PlainText);
     for (auto b : {primary(),hangup()}) {
         b->setAutoDefault(false);
@@ -35,6 +36,9 @@ VoiceCallWindow::VoiceCallWindow(QWidget* parent) : QDialog(parent) {
 void VoiceCallWindow::present(const QString& extension, bool video, bool incoming) {
     dismiss.stop();
     ended = false;
+    target = extension;
+    videoCall = video;
+    hangup()->setIcon(QIcon(":/icons/hangButton.svg"));
     QString name;
     QIcon icon;
     auto list = parentWidget()->findChild<QListWidget*>("members");
@@ -79,7 +83,20 @@ void VoiceCallWindow::sync(bool ringing, bool connected, bool stopping, bool mut
 void VoiceCallWindow::finishCall(const QString& reason,const QString& time) {
     ended = true;
     sync(false,false,true,false,reason,time);
-    dismiss.start(1600);
+    dismiss.start(time.isEmpty() ? 2000 : 1600);
+}
+
+void VoiceCallWindow::showFailure(const QString& reason, bool editNumber) {
+    dismiss.stop();
+    ended = true;
+    sync(false,false,true,false,reason,{});
+    hangup()->setIcon({});
+    hangup()->setText("关闭");
+    primary()->setIcon({});
+    primary()->setText(editNumber ? "修改号码" : "重新拨号");
+    primary()->setProperty("editNumber",editNumber);
+    hangup()->show();
+    primary()->show();
 }
 
 void VoiceCallWindow::reject() {

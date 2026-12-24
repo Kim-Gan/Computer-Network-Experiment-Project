@@ -1,4 +1,5 @@
 #include "SipEngine.h"
+#include "../call/CallMessage.h"
 #ifdef LABLINK_INTEGRATED
 #include "ui/main/MainWindow.h"
 #include "ui/call/VoiceCallWindow.h"
@@ -107,18 +108,29 @@ class LoginWindow final : public QWidget {
 
     void refreshPhone() {
         auto& call = engine.account()->call;
+        if (call && !call->ended && !call->stopping &&
+            call->progress.expired(lablink::CallProgress::Clock::now())) {
+            // One attempt per call. A failed hangup must not tear down registration.
+            call->progress.deadline.reset();
+            try { call->stop(true); }
+            catch (const pj::Error& e) {
+                callStatus.setText(QString("超时取消失败，请手动挂断（PJ %1）").arg(e.status));
+            }
+        }
         if (call && call->ended) {
 #if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
             clearVideo();
 #endif
-            int code = call->code;
-            callStatus.setText(call->cancelled ? "已取消呼叫" :
-                code == 486 ? "忙线或已拒接" :
-                code == 408 || code == 480 ? "无人接听或分机不可用" :
-                code >= 300 ? QString("呼叫结束（SIP %1）").arg(code) : "通话已结束");
+            const QString reason = lablink::callMessage(call->progress,call->code);
+            callStatus.setText(reason);
 #ifdef LABLINK_INTEGRATED
-            if (duration.isValid() && !call->video)
-                voice.finishCall("通话已结束",callTime());
+            const auto& progress = call->progress;
+            if (!progress.inbound && !progress.established &&
+                progress.local != lablink::CallProgress::LocalEnd::Cancel && !closing) {
+                if (!notified) voice.present(QString::fromStdString(call->peer),call->video,false);
+                voice.showFailure(reason,call->code == 404 || call->code == 410);
+            } else if (notified && !(call->video && progress.established))
+                voice.finishCall(reason,callTime());
             else voice.hide();
 #endif
             call.reset();
@@ -217,7 +229,14 @@ class LoginWindow final : public QWidget {
             }
             refreshPhone();
         } catch (const pj::Error& e) {
-            callStatus.setText(QString("通话操作失败（%1），请检查音视频设备").arg(e.status));
+            const auto message = QString("通话操作失败（PJ %1），请检查音视频设备").arg(e.status);
+            callStatus.setText(message);
+#ifdef LABLINK_INTEGRATED
+            if (!call && (button == &dial || button == phone.dialVideo)) {
+                voice.present(number.text().trimmed(),button == phone.dialVideo,false);
+                voice.showFailure(message,false);
+            }
+#endif
         }
     }
 
@@ -373,10 +392,28 @@ public:
         connect(voice.primary(), &QPushButton::clicked, this, [this] {
             if (phase != State::Online) return;
             auto& call = engine.account()->call;
+            if (voice.isFinished()) {
+                if (call) return;
+                voice.hide();
+                number.setText(voice.lastTarget());
+                if (voice.primary()->property("editNumber").toBool()) {
+                    phone.showNormal();
+                    phone.raise();
+                    phone.activateWindow();
+                    number.setFocus();
+                    number.selectAll();
+                } else {
+                    phoneAction(voice.wasVideo() ? phone.dialVideo : &dial);
+                }
+                return;
+            }
             if (call && !call->stopping && !call->ended)
                 phoneAction(call->incoming ? &accept : &mute);
         });
-        connect(voice.hangup(), &QPushButton::clicked, this, [this]{ phoneAction(&stop); });
+        connect(voice.hangup(), &QPushButton::clicked, this, [this]{
+            if (voice.isFinished()) voice.hide();
+            else phoneAction(&stop);
+        });
         connect(phone.callBar,&QPushButton::clicked,this,[this]{
             QWidget* target = &voice;
             if (phone.video->isVisible()) target = phone.video;

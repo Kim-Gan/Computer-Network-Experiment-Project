@@ -1,6 +1,7 @@
 #pragma once
 #include <pjsua2.hpp>
 #include <string>
+#include "CallProgress.h"
 
 namespace lablink {
 // Account owns the call until the disconnect callback has returned.
@@ -15,7 +16,8 @@ public:
     using pj::Call::Call;
     std::string peer;
     bool connected = false, ended = false, muted = false, audioError = false;
-    bool incoming = false, stopping = false, cancelled = false;
+    bool incoming = false, stopping = false;
+    CallProgress progress;
     int code = 0;
     bool video = false, sending = true;
     int remoteSlot = -1, encoderSlot = -1;
@@ -25,6 +27,7 @@ public:
         pj::CallOpParam op(true);
         op.opt.audioCount = 1;
         op.opt.videoCount = video ? 1 : 0;
+        progress.startDial(CallProgress::Clock::now());
         makeCall(uri, op);
     }
     void reply(pjsip_status_code status) {
@@ -36,12 +39,20 @@ public:
         if (status >= 200) incoming = false;
         if (status >= 300) stopping = true;
     }
-    void stop() {
+    void stop(bool timeout = false) {
         if (ended || stopping) return;
-        if (incoming) { reply(PJSIP_SC_BUSY_HERE); return; }
+        using End = CallProgress::LocalEnd;
+        if (incoming) {
+            reply(PJSIP_SC_DECLINE);
+            progress.local = End::Decline;
+            return;
+        }
+        // hangup() may synchronously change connected and code.
+        const auto reason = progress.established || progress.inbound ? End::Hangup :
+                            timeout ? End::Timeout : End::Cancel;
         pj::CallOpParam op;
         hangup(op);
-        cancelled = !connected;
+        progress.local = reason;
         stopping = true;
     }
 #if PJMEDIA_HAS_VIDEO
@@ -61,6 +72,7 @@ public:
             auto info = getInfo();
             code = info.lastStatusCode;
             connected = info.state == PJSIP_INV_STATE_CONFIRMED;
+            if (connected) progress.confirm();
             ended = info.state == PJSIP_INV_STATE_DISCONNECTED;
         } catch (const pj::Error&) { ended = !isActive(); }
     }

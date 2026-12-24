@@ -54,6 +54,7 @@ public:
 #if PJMEDIA_HAS_VIDEO
             next->video = info.remVideoCount > 0;
 #endif
+            next->progress.inbound = true;
             next->incoming = true;
             next->reply(PJSIP_SC_RINGING);
             call = std::move(next);
