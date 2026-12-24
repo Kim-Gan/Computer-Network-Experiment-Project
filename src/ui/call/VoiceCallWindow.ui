@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>VoiceCallWindow</class>
+ <widget class="QDialog" name="VoiceCallWindow">
+  <property name="windowTitle"><string>LabLink · 语音通话</string></property>
+  <property name="minimumSize"><size><width>360</width><height>408</height></size></property>
+  <layout class="QVBoxLayout" name="content">
+   <property name="spacing"><number>10</number></property>
+   <item><widget class="QLabel" name="portrait"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+   <item><widget class="QLabel" name="caller"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+   <item><widget class="QLabel" name="detail"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+   <item><widget class="QLabel" name="invite"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+   <item><widget class="QLabel" name="clockLabel"><property name="alignment"><set>Qt::AlignCenter</set></property></widget></item>
+   <item><layout class="QHBoxLayout" name="actions">
+    <item><widget class="QPushButton" name="decline"><property name="text"><string>拒接</string></property></widget></item>
+    <item><widget class="QPushButton" name="answerCall"><property name="text"><string>接听</string></property></widget></item>
+   </layout></item>
+  </layout>
+ </widget>
+</ui>

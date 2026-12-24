@@ -11,6 +11,7 @@ public:
     explicit MainWindow(bool live = false);
     QPushButton *logout = nullptr, *answer = nullptr, *mute = nullptr;
     void setIdentity(const QString& extension);
+    QPushButton* callBar = nullptr;
     void setBusy(bool busy);
     MockCall call;
     VideoWindow *video = nullptr;

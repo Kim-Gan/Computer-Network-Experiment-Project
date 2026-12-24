@@ -49,6 +49,7 @@ MainWindow::MainWindow(bool live) {
         auto item = new QListWidgetItem(QIcon(portrait(names[i].left(1),QColor(colors[i]))),
                                         "  "+names[i]+"    "+ext,list);
         item->setData(Qt::UserRole,ext);
+        item->setData(Qt::UserRole+1,names[i]);
         item->setSizeHint({240,60});
     }
     connect(search,&QLineEdit::textChanged,this,[=](QString query){
@@ -107,6 +108,10 @@ MainWindow::MainWindow(bool live) {
         result->hide();
         ui.recentNav->hide();
         ui.profileButton->setEnabled(false);
+        callBar = new QPushButton(this);
+        callBar->setStyleSheet("QPushButton{background:#16385e;color:white;padding:10px;border-radius:9px} QPushButton:hover{background:#21507d}");
+        callBar->hide();
+        ui.dialLayout->insertWidget(1,callBar);
         video = new VideoWindow(this, true);
         dialVideo->setText("视频呼叫");
         ui.badge->setText("SIP 已连接");
@@ -176,8 +181,6 @@ void MainWindow::setIdentity(const QString& extension) {
 }
 
 void MainWindow::setBusy(bool busy) {
-    for (auto id : {"navigation","side","clearButton"})
-        findChild<QWidget*>(id)->setEnabled(!busy);
+    callBar->setVisible(busy);
     logout->setEnabled(!busy);
-    dialVideo->setVisible(!busy);
 }

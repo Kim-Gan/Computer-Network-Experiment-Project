@@ -1,12 +1,35 @@
 #include "ui/main/MainWindow.h"
 #include "ui/video/VideoWindow.h"
 #include <QtWidgets>
+#include "ui/call/VoiceCallWindow.h"
 int runChecks(MainWindow &w) {
     auto wait = [&](int ms) {
         QEventLoop loop;
         QTimer::singleShot(ms,&loop,&QEventLoop::quit);
         loop.exec();
     };
+    VoiceCallWindow popup(&w);
+    int stops = 0;
+    QObject::connect(popup.hangup(),&QPushButton::clicked,[&]{ ++stops; });
+    popup.present("1002",true,true);
+    if (popup.displayName() != "林晓" || popup.primary()->text() != "接听视频") return 31;
+    popup.close();
+    popup.hide();
+    popup.present("9999",false,true);
+    if (popup.displayName() != "9999" || popup.primary()->text() != "接听语音") return 32;
+    popup.primary()->click();
+    popup.sync(false,true,false,false,"通话中","00:10");
+    if (!popup.isVisible() || popup.primary()->text() != "静音" || popup.isModal()) return 33;
+    popup.sync(false,true,false,true,"已静音","00:11");
+    if (popup.primary()->text() != "恢复麦克风") return 34;
+    popup.close();
+    popup.finishCall("通话已结束","00:12");
+    popup.present("1002",false,false);
+    wait(1750);
+    if (!popup.isVisible() || popup.hangup()->text() != "取消呼叫" || stops != 2) return 35;
+    popup.finishCall("通话已结束","00:13");
+    wait(1750);
+    if (popup.isVisible() || stops != 2) return 36;
     w.audio->click();
     if (w.call.state != MockCall::Idle) return 1;
     auto list = w.findChild<QListWidget *>("members"); if (!list || list->count()<2) return 14;
