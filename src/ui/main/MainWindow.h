@@ -29,6 +29,7 @@ public:
     QPushButton *audio, *dialVideo, *cancel;
     QLabel *status;
 private:
+    QString switchMessage;
     HistoryPage* historyPage;
     class QStackedWidget* pages;
     class QToolButton* dialNav;

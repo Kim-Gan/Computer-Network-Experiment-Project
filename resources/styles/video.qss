@@ -22,6 +22,8 @@ QDialog#VideoWindow {background:#0c1422}
 #VideoWindow QPushButton:hover, #VideoWindow QPushButton#fullButton:hover {background:#384f6d}
 #VideoWindow QPushButton:focus {border-color:#96caff}
 #VideoWindow QPushButton#camera {min-width:128px;min-height:34px;border-radius:9px}
+#VideoWindow QPushButton#toAudio {min-width:94px;min-height:34px;border-radius:9px}
+#VideoWindow QPushButton#toAudio:disabled {color:#a0aec0;background:#1a293e}
 #VideoWindow QPushButton#micButton:checked, #VideoWindow QPushButton#speakerButton:checked,
 #VideoWindow QPushButton#camera:!checked {
     background:#704322;border-color:#a36837

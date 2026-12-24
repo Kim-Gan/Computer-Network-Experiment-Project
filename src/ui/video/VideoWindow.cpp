@@ -12,6 +12,13 @@ VideoWindow::VideoWindow(QWidget *owner, bool live) : QDialog(owner) {
     camera = ui.camera;
     mic = ui.micButton;
     speaker = ui.speakerButton;
+    duration = ui.duration;
+    modeLabel = ui.modeLabel;
+    toAudio = new QPushButton("切换语音",this);
+    toAudio->setObjectName("toAudio");
+    toAudio->setAutoDefault(false);
+    ui.headerRow->insertWidget(ui.headerRow->indexOf(ui.fullButton),toAudio);
+    toAudio->setVisible(!live);
     setWindowTitle(live ? "LabLink · 视频通话" : "LabLink · 模拟视频");
     ui.modeLabel->setText(live ? "视频通话" : "视频通话（模拟）");
     remote->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);
@@ -40,15 +47,6 @@ VideoWindow::VideoWindow(QWidget *owner, bool live) : QDialog(owner) {
         camera->setText(on ? "关闭摄像头" : "打开摄像头");
         if (!live) preview->setText(on ? "本地模拟预览" : "摄像头已关闭");
     });
-    if (live) return;
-    auto timer = new QTimer(this);
-    timer->setObjectName("callTimer");
-    connect(timer,&QTimer::timeout,this,[label=ui.duration, timer]{
-        auto seconds = timer->property("clock").toLongLong() + 1;
-        timer->setProperty("clock",seconds);
-        label->setText(QString("通话中 %1:%2").arg(seconds/60,2,10,QChar('0')).arg(seconds%60,2,10,QChar('0')));
-    });
-    connect(this,&QDialog::finished,timer,&QTimer::stop);
 }
 
 void VideoWindow::changeEvent(QEvent *event) {
@@ -67,12 +65,6 @@ void VideoWindow::resizeEvent(QResizeEvent *event) {
 
 void VideoWindow::start(QString number) {
     remote->setText("分机 " + number + "\n远端模拟画面");
-    camera->setChecked(true);
-    mic->setChecked(false);
-    speaker->setChecked(false);
-    findChild<QLabel *>("duration")->setText("通话中 00:00");
-    auto timer = findChild<QTimer *>("callTimer");
-    timer->setProperty("clock",0);
-    timer->start(1000);
+    preview->setText(camera->isChecked() ? "本地模拟预览" : "摄像头已关闭");
     show();
 }

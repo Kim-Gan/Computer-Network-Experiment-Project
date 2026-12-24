@@ -172,6 +172,34 @@ int runChecks(MainWindow &w) {
         return list->isVisible() && w.number->text()=="1002" && w.call.state==MockCall::Connected;
     };
     if (!browse()) return 71;
+    auto mode = w.findChild<QPushButton*>("switchMode");
+    auto outcome = w.findChild<QComboBox*>("switchResult");
+    const int voiceId = w.call.id;
+    for (int i : {1,2,3}) {
+        outcome->setCurrentIndex(i);
+        mode->click();
+        if (mode->isEnabled() || !w.call.modeSwitch.active()) return 83;
+        wait(i==2 ? 2300 : 800);
+        if (w.call.video || w.video->isVisible() || !mode->isEnabled() ||
+            !w.status->text().contains(i==1 ? "拒绝" : i==2 ? "超时" : "不可用")) return 84;
+    }
+    outcome->setCurrentIndex(0);
+    outcome->activated(0);
+    if (w.status->text().contains("不可用")) return 89;
+    w.grab().save("mode-audio.png");
+    mode->click();
+    wait(800);
+    if (!w.video->isVisible() || !w.call.video || w.call.id!=voiceId ||
+        w.call.duration.elapsed()<4000 || w.video->duration->text().endsWith("00:00")) return 85;
+    w.video->mic->click();
+    w.video->speaker->click();
+    w.video->toAudio->click();
+    wait(800);
+    if (w.video->isVisible() || w.call.video || w.call.state!=MockCall::Connected) return 86;
+    mode->click();
+    wait(800);
+    if (!w.video->isVisible() || !w.video->mic->isChecked() || !w.video->speaker->isChecked()) return 87;
+    w.video->toAudio->click();
     recent->click();
     w.cancel->click();
     if (w.findChild<QTableWidget*>("historyTable")->rowCount()!=2) return 72;
@@ -179,6 +207,8 @@ int runChecks(MainWindow &w) {
     w.dialVideo->click();
     wait(2250);
     if (!w.video->isVisible()) return 4;
+    if (w.call.id==voiceId || !w.call.video || w.video->mic->isChecked() ||
+        w.video->speaker->isChecked() || !w.video->toAudio->isEnabled()) return 88;
     if (!w.video->isWindow() || w.video->isModal() || !browse() || !w.video->isVisible()) return 73;
     w.video->grab().save("video-preview.png");
     for (auto id : {"micButton","camera","hangButton","speakerButton"}) {
@@ -237,7 +267,8 @@ int runChecks(MainWindow &w) {
     auto rows = w.history.records(error);
     if (!error.isEmpty() || rows.size()!=5 || rows[0].result!="timeout" ||
         rows[1].result!="rejected" || rows[2].result!="answered" || rows[2].type!="video" ||
-        rows[3].result!="answered" || rows[4].result!="cancelled") return 40;
+        rows[3].result!="answered" || rows[3].type!="audio" || rows[3].durationSeconds<6 ||
+        rows[4].result!="cancelled") return 40;
     w.history.begin("1003",true,false);
     w.history.finish(603,false,true);
     w.history.begin("1004",true,true);

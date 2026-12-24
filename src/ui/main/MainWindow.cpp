@@ -228,6 +228,56 @@ MainWindow::MainWindow(bool live) {
             history.finish(call.response==MockCall::Reject ? 603 : 408,call.cancelled);
     });
     video = new VideoWindow(this);
+    auto simulation = new QComboBox(callBar);
+    simulation->setObjectName("switchResult");
+    simulation->setToolTip("模拟本次模式切换的响应");
+    simulation->addItem("模拟：同意切换",int(lablink::SwitchResult::Accepted));
+    simulation->addItem("模拟：拒绝切换",int(lablink::SwitchResult::Rejected));
+    simulation->addItem("模拟：切换超时",int(lablink::SwitchResult::Timeout));
+    simulation->addItem("模拟：无摄像头",int(lablink::SwitchResult::CameraUnavailable));
+    auto changeMode = new QPushButton(callBar);
+    changeMode->setObjectName("switchMode");
+    bar->insertWidget(0,simulation);
+    bar->insertWidget(1,changeMode);
+    auto request = [this,simulation]{
+        auto response = static_cast<lablink::SwitchResult>(simulation->currentData().toInt());
+        if (call.video && response==lablink::SwitchResult::CameraUnavailable)
+            response = lablink::SwitchResult::Accepted;
+        call.requestSwitch(response);
+    };
+    connect(changeMode,&QPushButton::clicked,this,request);
+    connect(video->toAudio,&QPushButton::clicked,this,request);
+    auto clock = new QTimer(this);
+    clock->setInterval(250);
+    auto updateTime = [this]{
+        const auto seconds = call.duration.elapsed()/1000;
+        const auto time = QString("%1:%2").arg(seconds/60,2,10,QChar('0')).arg(seconds%60,2,10,QChar('0'));
+        video->duration->setText("通话中 "+time);
+        status->setText(call.number+(call.video ? "  ·  视频 " : "  ·  语音 ")+time+
+                        (switchMessage.isEmpty() ? QString() : "  ·  "+switchMessage));
+    };
+    connect(clock,&QTimer::timeout,this,updateTime);
+    auto syncMode = [this,simulation,changeMode,updateTime](QString message){
+        const bool pending = call.modeSwitch.active();
+        simulation->setEnabled(!pending);
+        changeMode->setEnabled(!pending);
+        changeMode->setText(pending ? "切换中…" : call.video ? "切换语音" : "切换视频");
+        switchMessage = message;
+        video->toAudio->setEnabled(!pending);
+        video->modeLabel->setText(message.isEmpty() ? "视频通话（模拟）" : message);
+        updateTime();
+        if (call.video) {
+            if (!video->isVisible()) video->start(call.number);
+        } else {
+            video->hide();
+            video->remote->clear();
+            video->preview->clear();
+        }
+    };
+    connect(&call,&MockCall::modeChanged,this,syncMode);
+    connect(simulation,&QComboBox::activated,this,[this,syncMode]{
+        if (call.state==MockCall::Connected && !call.modeSwitch.active()) syncMode({});
+    });
     auto dial = [this](bool camera){
         auto target = number->text().trimmed();
         if (!QRegularExpression("^[0-9]{1,12}$").match(target).hasMatch()) {
@@ -241,19 +291,34 @@ MainWindow::MainWindow(bool live) {
     connect(dialVideo,&QPushButton::clicked,this,[dial]{dial(true);});
     connect(cancel,&QPushButton::clicked,this,[this]{call.end();});
     connect(video,&QDialog::finished,this,[this]{call.end();});
-    connect(&call,&MockCall::changed,this,[this](QString text){
+    connect(&call,&MockCall::changed,this,[this,clock,simulation,changeMode,syncMode](QString text){
         bool idle = call.state == MockCall::Idle;
         bool connected = call.state == MockCall::Connected;
         setBusy(!idle);
         number->setEnabled(idle);
         result->setEnabled(idle);
         audio->setEnabled(idle);
+        audio->setVisible(idle);
         dialVideo->setEnabled(idle);
         cancel->setVisible(!idle);
         cancel->setText(connected ? "挂断" : "取消呼叫");
         status->setText(call.number + "  ·  " + text);
-        if (connected && call.video) video->start(call.number);
-        if (idle) video->hide();
+        simulation->setVisible(connected);
+        changeMode->setVisible(connected);
+        if (connected) {
+            simulation->setCurrentIndex(0);
+            video->camera->setChecked(true);
+            video->mic->setChecked(false);
+            video->speaker->setChecked(false);
+            syncMode({});
+            clock->start();
+        }
+        if (idle) {
+            clock->stop();
+            video->hide();
+            video->remote->clear();
+            video->preview->clear();
+        }
     });
 }
 
