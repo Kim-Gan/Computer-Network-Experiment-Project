@@ -20,7 +20,7 @@ static bool waitFor(pj::Endpoint& ep, SipAccount& account, State pending, State 
     return account.state() == expected;
 }
 
-static int test(pj::Endpoint& ep) {
+static int test(pj::Endpoint& ep, bool recovery) {
     std::string server, user, password;
     std::cout << "Server IPv4 [192.168.56.10]: ";
     std::getline(std::cin, server);
@@ -49,9 +49,16 @@ static int test(pj::Endpoint& ep) {
         return 2;
     }
     std::cout << "REGISTERED. Press Enter to unregister.\n" << std::flush;
-    while (console && account.state() == State::Online) {
+    auto end = std::chrono::steady_clock::now()+std::chrono::seconds(55);
+    bool lost = false;
+    while ((console || recovery) && account.state() == State::Online) {
         ep.libHandleEvents(50);
-        if (_kbhit() && _getch() == '\r') break;
+        account.checkNetwork();
+        if (recovery) {
+            if (std::chrono::steady_clock::now() > end) return 5;
+            if (account.watch.offline()) lost = true;
+            else if (lost) break;
+        } else if (_kbhit() && _getch() == '\r') break;
     }
     if (account.state() != State::Online) {
         std::cerr << "Registration lost.\n";
@@ -66,7 +73,7 @@ static int test(pj::Endpoint& ep) {
     return 0;
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
         pj::Endpoint ep;
         ep.libCreate();
@@ -79,7 +86,7 @@ int main() {
         udp.port = 5063;
         ep.transportCreate(PJSIP_TRANSPORT_UDP, udp);
         ep.libStart();
-        int result = test(ep);
+        int result = test(ep, argc == 2 && std::string(argv[1]) == "--recovery");
         ep.libDestroy();
         return result;
     } catch (const pj::Error& e) {

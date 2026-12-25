@@ -205,6 +205,10 @@ MainWindow::MainWindow(bool live) {
         ui.responseCaption->hide();
         result->hide();
         ui.profileButton->setEnabled(false);
+        returnToCall = new QPushButton(this);
+        returnToCall->setStyleSheet("QPushButton{background:#16385e;color:white;padding:10px;border-radius:9px} QPushButton:hover{background:#21507d}");
+        returnToCall->setText("返回通话窗口");
+        bar->addWidget(returnToCall);
         video = new VideoWindow(this, true);
         dialVideo->setText("视频呼叫");
         ui.badge->setText("SIP 已连接");

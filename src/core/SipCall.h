@@ -1,6 +1,7 @@
 #pragma once
 #include <pjsua2.hpp>
 #include <string>
+#include "CallProgress.h"
 #include <memory>
 #include <vector>
 #include <algorithm>
@@ -21,6 +22,7 @@ public:
     bool incoming = false, stopping = false, cancelled = false;
     // Retain transient states across callbacks within a single poll.
     bool wasConnected = false, rejectedLocally = false;
+    CallProgress progress;
     int code = 0;
     bool video = false, sending = true, speakerMuted = false;
     int remoteSlot = -1, encoderSlot = -1;
@@ -30,6 +32,7 @@ public:
         pj::CallOpParam op(true);
         op.opt.audioCount = 1;
         op.opt.videoCount = video ? 1 : 0;
+        progress.startDial(CallProgress::Clock::now());
         makeCall(uri, op);
     }
     void reply(pjsip_status_code status) {
@@ -41,20 +44,24 @@ public:
         if (status >= 200) incoming = false;
         if (status >= 300) stopping = true;
     }
-    void stop() {
+    void stop(bool timeout = false) {
         if (ended || stopping) return;
+        using End = CallProgress::LocalEnd;
         // PJSUA can dispatch callbacks before hangup() returns.
         stopping = true;
-        const bool pending = !connected;
+        const auto reason = progress.established || progress.inbound ? End::Hangup :
+                            timeout ? End::Timeout : End::Cancel;
         try {
             if (incoming) {
                 reply(PJSIP_SC_DECLINE);
+                progress.local = End::Decline;
                 rejectedLocally = true;
                 return;
             }
             pj::CallOpParam op;
             hangup(op);
-            cancelled = pending;
+            progress.local = reason;
+            cancelled = reason == End::Cancel;
         } catch (...) {
             stopping = false;
             throw;
@@ -84,6 +91,7 @@ public:
             auto info = getInfo();
             code = info.lastStatusCode;
             connected = info.state == PJSIP_INV_STATE_CONFIRMED;
+            if (connected) progress.confirm();
             if (connected) wasConnected = true;
             ended = info.state == PJSIP_INV_STATE_DISCONNECTED;
         } catch (const pj::Error&) { ended = !isActive(); }

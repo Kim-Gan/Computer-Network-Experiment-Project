@@ -1,5 +1,6 @@
 qt_standard_project_setup()
 qt_add_executable(LabLink WIN32 main.cpp mock/MockCall.h
+    ui/call/VoiceCallWindow.cpp ui/call/VoiceCallWindow.ui
     contacts/ContactRepository.cpp
     ui/history/HistoryPage.cpp
     ui/settings/DevicePage.cpp media/DeviceManager.cpp

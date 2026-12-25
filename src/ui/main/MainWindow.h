@@ -17,6 +17,7 @@ public:
     QPushButton *logout = nullptr, *answer = nullptr, *mute = nullptr;
     void setIdentity(const QString& extension, const QString& server, int accountId = -1);
     void showDialer();
+    QPushButton* returnToCall = nullptr;
     void setBusy(bool busy);
     QString contactNameFor(const QString& peer) const;
     QStringList contactNumbers() const;
