@@ -5,7 +5,7 @@
 namespace lablink {
 struct CallProgress {
     using Clock = std::chrono::steady_clock;
-    enum class LocalEnd { None, Cancel, Decline, Timeout, Hangup };
+    enum class LocalEnd { None, Cancel, Decline, Timeout, Hangup, Network };
     LocalEnd local = LocalEnd::None;
     bool inbound = false;
     bool established = false;

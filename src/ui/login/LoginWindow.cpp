@@ -28,6 +28,23 @@ class LoginWindow final : public QWidget {
     QElapsedTimer elapsed;
     State phase = State::Offline;
     bool closing = false;
+    bool offline = false;
+    bool networkStopAttempted = false;
+    void networkState(bool lost) {
+        offline = lost;
+        networkStopAttempted = false;
+        dial.setEnabled(!lost);
+#ifdef LABLINK_INTEGRATED
+#if PJMEDIA_HAS_VIDEO
+        phone.dialVideo->setEnabled(!lost);
+#endif
+        auto badge = phone.findChild<QLabel*>("badge");
+        badge->setText(lost ? "连接中断 · 正在重连" : "SIP 已连接");
+        badge->setStyleSheet(lost ? "background:#ffe3df;color:#a52525;padding:7px;border-radius:8px" : "");
+#endif
+        if (lost) callStatus.setText("无法联系服务器，正在自动重连…");
+        else if (phase == State::Online) callStatus.setText("服务器连接已恢复");
+    }
 #ifdef LABLINK_INTEGRATED
     MainWindow phone{true};
     VoiceCallWindow voice{&phone};
@@ -107,7 +124,19 @@ class LoginWindow final : public QWidget {
     }
 
     void refreshPhone() {
+        auto& watch = engine.account()->watch;
+        if (watch.offline() != offline) networkState(watch.offline());
         auto& call = engine.account()->call;
+        if (call && !call->ended && !call->stopping && !networkStopAttempted &&
+            watch.graceExpired(lablink::ConnectionWatch::Clock::now())) {
+            networkStopAttempted = true;
+            try {
+                call->stop();
+                call->progress.local = lablink::CallProgress::LocalEnd::Network;
+            } catch (const pj::Error&) {
+                callStatus.setText("无法自动结束，请手动挂断");
+            }
+        }
         if (call && !call->ended && !call->stopping &&
             call->progress.expired(lablink::CallProgress::Clock::now())) {
             // One attempt per call. A failed hangup must not tear down registration.
@@ -180,13 +209,14 @@ class LoginWindow final : public QWidget {
             text = call->muted ? "通话中 · 已静音" : "通话中";
             if (call->audioError) text += " · 音频设备连接失败";
         }
+        if (offline) text = "连接中断 · 正在重连";
         if (call->stopping) text = "正在结束";
 #ifdef LABLINK_INTEGRATED
         phone.callBar->setText(voice.displayName()+"   ·   "+text+"   "+callTime()+"     返回通话窗口");
 #if PJMEDIA_HAS_VIDEO
         if (call->video && call->connected) {
             voice.hide();
-            if (!call->stopping) updateVideo(*call, "通话中 " + callTime());
+            if (!call->stopping) updateVideo(*call, (offline ? "连接中断 " : "通话中 ") + callTime());
             return;
         }
 #endif
@@ -205,6 +235,10 @@ class LoginWindow final : public QWidget {
 #if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
             video = button == phone.dialVideo;
 #endif
+            if (offline && (button == &dial || video)) {
+                callStatus.setText("等待服务器重新连接后再拨号");
+                return;
+            }
             if ((button == &dial || video) && call) {
                 callStatus.setText("当前已有通话，请先结束后再拨号");
                 return;
@@ -277,6 +311,7 @@ class LoginWindow final : public QWidget {
 
     void finish(const QString& message, bool error = true) {
         timer.stop();
+        if (offline) networkState(false);
 #if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
         clearVideo();
 #endif
@@ -289,6 +324,10 @@ class LoginWindow final : public QWidget {
     void submit() {
         try {
             if (phase == State::Online) {
+                if (offline) {
+                    finish("已在本机退出，服务器注册记录可能暂时保留。",false);
+                    return;
+                }
                 showState(State::Unregistering, "正在取消分机注册…");
                 engine.logout();
             } else if (phase == State::Offline) {
@@ -315,7 +354,7 @@ class LoginWindow final : public QWidget {
     void tick() {
         try {
             engine.poll();
-            const auto* acc = engine.account();
+            auto* acc = engine.account();
             auto state = acc->state();
             if (state == State::Failed) {
                 int code = acc->sipCode();
@@ -331,6 +370,7 @@ class LoginWindow final : public QWidget {
                 if (phase == State::Unregistering) finish("已退出登录", false);
                 else finish("注册已失效，请重新登录。");
             } else if (phase == State::Online) {
+                acc->checkNetwork();
                 refreshPhone();
             } else if (phase != State::Online && elapsed.elapsed() > 15000) {
                 finish(phase == State::Unregistering ? "注销超时，未收到服务器确认。" :
@@ -392,6 +432,10 @@ public:
         connect(voice.primary(), &QPushButton::clicked, this, [this] {
             if (phase != State::Online) return;
             auto& call = engine.account()->call;
+            if (offline && voice.isFinished()) {
+                callStatus.setText("等待服务器重新连接后再拨号");
+                return;
+            }
             if (voice.isFinished()) {
                 if (call) return;
                 voice.hide();

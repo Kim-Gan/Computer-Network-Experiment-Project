@@ -10,6 +10,7 @@ inline QString callMessage(const CallProgress& progress, int code) {
     case End::Cancel: return "已取消呼叫";
     case End::Decline: return "已拒接来电";
     case End::Timeout: return "30 秒无人接听，已取消呼叫";
+    case End::Network: return "与服务器失去连接，通话已结束";
     case End::Hangup: return "通话已结束";
     case End::None: break;
     }

@@ -5,6 +5,35 @@
 #include "ui/call/VoiceCallWindow.h"
 #include "ui/call/CallMessage.h"
 
+#include "ConnectionWatch.h"
+
+static int checkNetwork() {
+    using Watch = lablink::ConnectionWatch;
+    using Action = Watch::Action;
+    using namespace std::chrono_literals;
+    Watch watch;
+    auto t = Watch::Clock::now();
+    watch.online(t);
+    if (watch.poll(t+4s)!=Action::None || watch.poll(t+5s)!=Action::Probe) return 51;
+    auto old = watch.probeId();
+    watch.poll(t+10s);
+    watch.response(old,t+11s); // late reply from the first probe
+    if (watch.poll(t+15s)!=Action::Probe || watch.offline()) return 52;
+    if (watch.poll(t+20s)!=Action::Register || !watch.offline()) return 53;
+    if (watch.poll(t+23s)!=Action::None || watch.graceExpired(t+34s)) return 54;
+    watch.failed(t+24s);
+    if (watch.poll(t+24s)!=Action::Probe || watch.poll(t+29s)!=Action::Register) return 55;
+    if (!watch.graceExpired(t+35s)) return 56;
+    watch.online(t+36s);
+    if (watch.offline() || watch.graceExpired(t+70s)) return 57;
+    for (int i=1; i<=6; ++i) {
+        auto now = t + 36s + i*5s;
+        if (watch.poll(now)!=Action::Probe || watch.offline()) return 58;
+        watch.response(watch.probeId(), now);
+    }
+    return 0;
+}
+
 static int checkCallOutcomes() {
     using Progress = lablink::CallProgress;
     using End = Progress::LocalEnd;
@@ -35,6 +64,7 @@ static int checkCallOutcomes() {
 }
 
 int runChecks(MainWindow &w) {
+    if (int error = checkNetwork()) return error;
     if (int error = checkCallOutcomes()) return error;
     auto wait = [&](int ms) {
         QEventLoop loop;
