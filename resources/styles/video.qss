@@ -1,12 +1,31 @@
-QDialog#VideoWindow {background:#101c32}
-QDialog#VideoWindow QLabel {color:white}
-QFrame#remoteVideoWidget {background:#223653;border-radius:14px}
-QLabel#remote {font-size:22px}
-QFrame#localVideoWidget {background:#365877;border:2px solid #7294af;border-radius:12px}
-
-#VideoWindow QPushButton {background:#304663;border-radius:24px;padding:4px}
-#VideoWindow QPushButton:hover {background:#425c80}
-#VideoWindow QPushButton:checked {background:#855329}
-#VideoWindow QPushButton#hangButton {background:#db394d}
-#VideoWindow QPushButton#camera {border-radius:10px;padding:8px 12px;margin-left:16px}
-#VideoWindow QLabel#duration {font-weight:bold;color:#a9d4ff}
+QDialog#VideoWindow {background:#0c1422}
+#VideoWindow QLabel {color:#f4f7ff}
+#VideoWindow QLabel#videoBrand {font-size:21px;font-weight:700;color:#91c5ff}
+#VideoWindow QLabel#modeLabel {color:#c2cfe2;border-left:1px solid #38465d;padding-left:14px}
+#VideoWindow QLabel#duration {font-weight:600;color:#99e3cc}
+#VideoWindow QFrame#remoteVideoWidget {
+    background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #203653,stop:1 #111e33);
+    border-radius:14px
+}
+#VideoWindow QLabel#remote {font-size:20px;color:#e0eafa}
+#VideoWindow QLabel#preview {
+    background:#243b57;border:2px solid #657f9c;border-radius:10px;
+    color:#e5eef9;font-size:13px
+}
+#VideoWindow QPushButton {
+    background:#26374e;border:1px solid #394d67;border-radius:22px;
+    padding:0;min-width:146px;min-height:46px;color:white;font-size:14px
+}
+#VideoWindow QPushButton#fullButton {
+    min-width:108px;min-height:34px;border-radius:9px;font-size:13px;background:#1a293e
+}
+#VideoWindow QPushButton:hover, #VideoWindow QPushButton#fullButton:hover {background:#384f6d}
+#VideoWindow QPushButton:focus {border-color:#96caff}
+#VideoWindow QPushButton#camera {min-width:128px;min-height:34px;border-radius:9px}
+#VideoWindow QPushButton#micButton:checked, #VideoWindow QPushButton#speakerButton:checked,
+#VideoWindow QPushButton#camera:!checked {
+    background:#704322;border-color:#a36837
+}
+#VideoWindow QPushButton#camera:disabled {background:#202c40;border-color:#313f56;color:#8796ac}
+#VideoWindow QPushButton#hangButton {background:#d83e52;border-color:#e55366}
+#VideoWindow QPushButton#hangButton:hover {background:#ee5064}

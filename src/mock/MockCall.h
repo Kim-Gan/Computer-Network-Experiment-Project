@@ -7,13 +7,15 @@ public:
     enum State { Idle, Dialing, Ringing, Connected };
     enum Result { Answer, Reject, Timeout };
     State state = Idle;
-    bool video = false;
+    bool video = false, cancelled = false;
+    Result response = Answer;
     QString number;
     int id = 0;
 
     void dial(QString target, bool camera, Result result) {
         if (state != Idle) return;
         number = target;
+        response = result;
         video = camera;
         int token = ++id;
         transition(Dialing, "正在拨号");
@@ -28,6 +30,7 @@ public:
     }
     void end(QString reason = {}) {
         if (state == Idle) return;
+        cancelled = reason.isEmpty() && state!=Connected;
         transition(Idle, reason.isEmpty() ? (state == Connected ? "通话结束" : "已取消") : reason);
     }
 signals:

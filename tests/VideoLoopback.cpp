@@ -1,4 +1,6 @@
 #include "SipCall.h"
+#include "media/DeviceManager.h"
+#include "contacts/PresenceMonitor.h"
 #include "ui/video/VideoSink.h"
 #include <QApplication>
 #include <QElapsedTimer>
@@ -8,9 +10,15 @@
 #if PJMEDIA_HAS_VIDEO
 namespace {
 struct LoopAccount final : pj::Account {
+    lablink::BusyReplies busyReplies;
     std::unique_ptr<lablink::SipCall> incoming;
     void onIncomingCall(pj::OnIncomingCallParam& p) override {
+        if (incoming) {
+            busyReplies.send(*this,p.callId);
+            return;
+        }
         incoming = std::make_unique<lablink::SipCall>(*this,p.callId);
+        incoming->incoming = true;
         incoming->video = incoming->getInfo().remVideoCount > 0;
         incoming->reply(PJSIP_SC_RINGING);
     }
@@ -26,6 +34,8 @@ bool hasColor(QLabel& label) {
 
 int main(int argc, char** argv) try {
     QApplication app(argc,argv);
+    const bool camera = app.arguments().contains("--camera");
+    const bool remoteHangup = app.arguments().contains("--remote-hangup");
     pj::Endpoint ep;
     ep.libCreate();
     pj::EpConfig cfg;
@@ -45,56 +55,180 @@ int main(int argc, char** argv) try {
     for (unsigned i = 0; i < pjsua_vid_dev_count(); ++i) {
         pjmedia_vid_dev_info dev{};
         if (pjsua_vid_dev_get_info(i,&dev) == PJ_SUCCESS &&
-            std::string(dev.name) == "Colorbar generator")
+            (camera ? (std::string(dev.driver) == "dshow" && (dev.dir & PJMEDIA_DIR_CAPTURE)) :
+                      std::string(dev.name) == "Colorbar generator")) {
             ac.videoConfig.defaultCaptureDevice = i;
+            break;
+        }
     }
     if (ac.videoConfig.defaultCaptureDevice < 0) return 2;
     LoopAccount account;
     account.create(ac,true);
-    lablink::SipCall outgoing(account);
-    outgoing.video = true;
-    auto& peer = account.incoming;
-    auto wait = [&](auto done) {
-        QElapsedTimer time;
-        time.start();
-        while (time.elapsed() < 8000) {
-            ep.libHandleEvents(10);
-            app.processEvents();
-            if (done()) return true;
+    if (!camera) {
+        using namespace lablink;
+        PresenceMonitor monitor;
+        if (!PresenceMonitor::activeDialog("confirmed") || !PresenceMonitor::activeDialog("early") ||
+            PresenceMonitor::activeDialog("terminated")) return 31;
+        auto before = pjsua_get_buddy_count();
+        monitor.start(account,QString::fromStdString(ep.transportGetInfo(transport).localName),
+                      "1001",{"1001","1002","1002","invalid"});
+        if (pjsua_get_buddy_count()!=before+2) return 32;
+        Presence observed = Presence::Unknown;
+        for (auto expected : {Presence::Online,Presence::Busy,Presence::Offline,Presence::Online}) {
+            pj::PresenceStatus state;
+            state.status = expected==Presence::Offline ? PJSUA_BUDDY_STATUS_OFFLINE : PJSUA_BUDDY_STATUS_ONLINE;
+            state.activity = expected==Presence::Busy ? PJRPID_ACTIVITY_BUSY : PJRPID_ACTIVITY_UNKNOWN;
+            state.note = expected==Presence::Busy ? "Busy" : "";
+            account.setOnlineStatus(state);
+            QElapsedTimer timeout;
+            timeout.start();
+            while (timeout.elapsed()<3000 && observed!=expected) {
+                ep.libHandleEvents(10);
+                monitor.refresh([&](const QString& id,Presence p){ if (id=="1002") observed=p; });
+            }
+            std::printf("Presence expected=%d observed=%d\n",int(expected),int(observed));
+            if (observed!=expected) return 33;
         }
-        return false;
+        monitor.clear();
+        if (pjsua_get_buddy_count()!=before) return 34;
+        lablink::DeviceManager devices;
+        // Apply the same preference path as the client, using synthetic media.
+        for (int id : {int(PJMEDIA_VID_DEFAULT_CAPTURE_DEV),int(ac.videoConfig.defaultCaptureDevice)}) {
+            if (!devices.apply(account.getId(),PJSUA_SND_NULL_DEV,PJSUA_SND_NULL_DEV,id).isEmpty())
+                return 22;
+        }
+        QLabel display;
+        for (int attempt=0;attempt<2;++attempt) {
+            display.clear();
+            if (!devices.startCamera(ac.videoConfig.defaultCaptureDevice).isEmpty()) return 20;
+            QElapsedTimer timeout;
+            timeout.start();
+            while (!hasColor(display) && timeout.elapsed()<3000) {
+                ep.libHandleEvents(10);
+                devices.paint(&display);
+            }
+            devices.stop();
+            if (!hasColor(display)) return 21;
+        }
+        std::printf("Device preview: two start/stop cycles passed\n");
+    }
+    auto runCall = [&](bool hangupFromPeer, bool checkResponses, bool video) -> int {
+        lablink::SipCall outgoing(account);
+        outgoing.video = video;
+        auto& peer = account.incoming;
+        auto wait = [&](auto done) {
+            QElapsedTimer time;
+            time.start();
+            while (time.elapsed() < 8000) {
+                ep.libHandleEvents(10);
+                app.processEvents();
+                if (done()) return true;
+            }
+            return false;
+        };
+        const auto uri = "sip:loop@" + ep.transportGetInfo(transport).localName;
+        outgoing.dial(uri);
+        if (!wait([&]{ return peer && peer->video==video; })) return 3;
+        if (checkResponses) {
+            lablink::SipCall second(account);
+            second.video = video;
+            second.dial(uri);
+            if (!wait([&]{ return second.ended; })) return 10;
+            if (outgoing.ended || !peer->incoming) return 11;
+            peer->stop();
+            if (!wait([&]{ return peer->ended && outgoing.ended; })) return 12;
+            std::printf("SIP %s: busy=%d decline=%d localReject=%d\n",
+                        video ? "video" : "audio",second.code,outgoing.code,peer->rejectedLocally);
+            return second.code==486 && outgoing.code==603 && peer->rejectedLocally ? 0 : 13;
+        }
+        peer->reply(PJSIP_SC_OK);
+        if (!wait([&]{ return peer->connected && outgoing.connected &&
+            peer->remoteSlot >= 0 && outgoing.remoteSlot >= 0; })) return 4;
+        VideoSink rx, tx, local;
+        QLabel a,b,c;
+        if (!rx.attach(peer->remoteSlot,640,480) || !tx.attach(outgoing.remoteSlot,640,480))
+            return 5;
+        bool ok = wait([&]{
+            pjsua_vid_conf_port_info info{};
+            if (pjsua_vid_conf_get_port_info(outgoing.encoderSlot,&info) == PJ_SUCCESS &&
+                info.transmitter_cnt) local.attach(info.transmitters[0],320,240);
+            rx.paint(&a);
+            tx.paint(&b);
+            local.paint(&c);
+            if (camera) return !a.pixmap().isNull() && !b.pixmap().isNull() && !c.pixmap().isNull();
+            return hasColor(a) && hasColor(b) && hasColor(c);
+        });
+        std::printf("Qt color frames: incoming=%d outgoing=%d preview=%d\n",
+                    hasColor(a),hasColor(b),hasColor(c));
+        const int audio = outgoing.getAudioMedia(-1).getPortId();
+        auto routed = [](int from, int to) {
+            pjsua_conf_port_info info{};
+            if (pjsua_conf_get_port_info(from,&info)!=PJ_SUCCESS) return false;
+            for (unsigned i=0;i<info.listener_cnt;++i)
+                if (info.listeners[i]==to) return true;
+            return false;
+        };
+        if (!wait([&]{return routed(audio,0) && routed(0,audio);})) return 23;
+        outgoing.toggleSpeaker();
+        if (!wait([&]{return !routed(audio,0) && routed(0,audio);})) return 24;
+        outgoing.toggleMute();
+        if (!wait([&]{return !routed(audio,0) && !routed(0,audio);})) return 25;
+        outgoing.toggleSpeaker();
+        if (!wait([&]{return routed(audio,0) && !routed(0,audio);})) return 26;
+        outgoing.toggleMute();
+        if (!wait([&]{return routed(audio,0) && routed(0,audio);})) return 27;
+        std::puts("Speaker and microphone routes independent");
+        local.reset();
+        outgoing.toggleCamera();
+        bool paused = !outgoing.vidStreamIsRunning(-1,PJMEDIA_DIR_ENCODING);
+        if (!wait([&]{
+            pjsua_vid_conf_port_info info{};
+            return pjsua_vid_conf_get_port_info(outgoing.encoderSlot,&info)==PJ_SUCCESS &&
+                   !info.transmitter_cnt && outgoing.vidStreamIsRunning(-1,PJMEDIA_DIR_DECODING);
+        })) return 28;
+        // Both loopback endpoints share a device. Release the last owner as well.
+        peer->toggleCamera();
+        if (!wait([&]{return !pjsua_vid_dev_is_active(ac.videoConfig.defaultCaptureDevice);})) return 29;
+        outgoing.toggleCamera();
+        peer->toggleCamera();
+        c.clear();
+        if (!wait([&]{
+            pjsua_vid_conf_port_info info{};
+            if (pjsua_vid_conf_get_port_info(outgoing.encoderSlot,&info)==PJ_SUCCESS &&
+                info.transmitter_cnt && local.attach(info.transmitters[0],320,240)) local.paint(&c);
+            return camera ? !c.pixmap().isNull() : hasColor(c);
+        })) return 30;
+        std::puts("Camera released and fresh preview received");
+        bool resumed = outgoing.vidStreamIsRunning(-1,PJMEDIA_DIR_ENCODING);
+        auto& caller = hangupFromPeer ? *peer : outgoing;
+        if (!hangupFromPeer) {
+            tx.reset();
+            local.reset();
+        }
+        caller.stop();
+        caller.stop();
+        if (!wait([&]{return outgoing.ended && peer->ended;})) return 6;
+        rx.reset();
+        tx.reset();
+        local.reset();
+        if (!paused || !resumed) return 9;
+        return ok ? 0 : 7;
     };
-    outgoing.dial("sip:loop@" + ep.transportGetInfo(transport).localName);
-    if (!wait([&]{ return peer && peer->video; })) return 3;
-    peer->reply(PJSIP_SC_OK);
-    if (!wait([&]{ return peer->connected && outgoing.connected &&
-        peer->remoteSlot >= 0 && outgoing.remoteSlot >= 0; })) return 4;
-    VideoSink rx, tx, local;
-    QLabel a,b,c;
-    if (!rx.attach(peer->remoteSlot,640,480) || !tx.attach(outgoing.remoteSlot,640,480))
-        return 5;
-    bool ok = wait([&]{
-        pjsua_vid_conf_port_info info{};
-        if (pjsua_vid_conf_get_port_info(outgoing.encoderSlot,&info) == PJ_SUCCESS &&
-            info.transmitter_cnt) local.attach(info.transmitters[0],320,240);
-        rx.paint(&a);
-        tx.paint(&b);
-        local.paint(&c);
-        return hasColor(a) && hasColor(b) && hasColor(c);
-    });
-    std::printf("Qt color frames: incoming=%d outgoing=%d preview=%d\n",
-                hasColor(a),hasColor(b),hasColor(c));
-    rx.reset();
-    tx.reset();
-    local.reset();
-    outgoing.toggleVideoSending();
-    bool paused = !outgoing.vidStreamIsRunning(-1,PJMEDIA_DIR_ENCODING);
-    outgoing.toggleVideoSending();
-    bool resumed = outgoing.vidStreamIsRunning(-1,PJMEDIA_DIR_ENCODING);
-    outgoing.stop();
-    if (!wait([&]{return outgoing.ended && peer->ended;})) return 6;
-    if (!paused || !resumed) return 9;
-    return ok ? 0 : 7;
+    if (!camera) {
+        for (bool video : {false,true}) {
+            int result = runCall(false,true,video);
+            if (result) return result;
+            account.incoming.reset();
+        }
+    }
+    const int calls = app.arguments().contains("--repeat") ? 6 : 1;
+    for (int i = 0; i < calls; ++i) {
+        int result = runCall(remoteHangup != (i % 2 != 0),false,true);
+        if (result) return result;
+        account.incoming.reset();
+        std::printf("Hangup %d complete\n", i + 1);
+    }
+    return 0;
 } catch (const pj::Error& error) {
     std::fprintf(stderr,"%s\n",error.info().c_str());
     return 8;

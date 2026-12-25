@@ -3,6 +3,7 @@
 #ifdef LABLINK_INTEGRATED
 #include "ui/main/MainWindow.h"
 #include "ui/call/VoiceCallWindow.h"
+#include "contacts/PresenceMonitor.h"
 #include "ui/video/VideoWindow.h"
 #include "ui/video/VideoSink.h"
 #endif
@@ -48,6 +49,8 @@ class LoginWindow final : public QWidget {
 #ifdef LABLINK_INTEGRATED
     MainWindow phone{true};
     VoiceCallWindow voice{&phone};
+    lablink::PresenceMonitor presence;
+    QElapsedTimer presenceClock;
     QLineEdit& number = *phone.number;
     QLabel& callStatus = *phone.status;
     QPushButton &dial = *phone.audio, &accept = *phone.answer,
@@ -94,10 +97,9 @@ class LoginWindow final : public QWidget {
         }
         v->findChild<QLabel*>("duration")->setText(time);
         v->mic->setChecked(call.muted);
-        v->mic->setText(call.muted ? "恢复麦克风" : "静音");
+        v->speaker->setChecked(call.speakerMuted);
         v->camera->setEnabled(call.encoderSlot >= 0);
         v->camera->setChecked(call.sending);
-        v->camera->setText(call.sending ? "暂停发送视频" : "恢复发送视频");
         if (frameClock.elapsed() < 50) return;
         frameClock.restart();
         if (call.remoteSlot >= 0) {
@@ -106,7 +108,7 @@ class LoginWindow final : public QWidget {
         }
         if (!call.sending || call.encoderSlot < 0) {
             localView.reset();
-            v->preview->setText(call.sending ? "未启用上行视频" : "已暂停发送");
+            v->preview->setText(call.sending ? "未启用上行视频" : "摄像头已关闭");
             return;
         }
         pjsua_vid_conf_port_info info{};
@@ -146,6 +148,14 @@ class LoginWindow final : public QWidget {
                 callStatus.setText(QString("超时取消失败，请手动挂断（PJ %1）").arg(e.status));
             }
         }
+#ifdef LABLINK_INTEGRATED
+        if (call && call->progress.inbound && !notified) {
+            auto match = QRegularExpression("sips?:([0-9]+)@").match(QString::fromStdString(call->peer));
+            number.setText(match.captured(1));
+            phone.history.begin(number.text(),true,call->video);
+        }
+        if (call && call->wasConnected) phone.history.answered();
+#endif
         if (call && call->ended) {
 #if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
             clearVideo();
@@ -154,6 +164,10 @@ class LoginWindow final : public QWidget {
             callStatus.setText(reason);
 #ifdef LABLINK_INTEGRATED
             const auto& progress = call->progress;
+            using End = lablink::CallProgress::LocalEnd;
+            // A local timeout can receive 487, just like a manual cancellation.
+            phone.history.finish(progress.local == End::Timeout ? 408 : call->code,
+                                 call->cancelled,call->rejectedLocally,progress.local == End::Network);
             if (!progress.inbound && !progress.established &&
                 progress.local != lablink::CallProgress::LocalEnd::Cancel && !closing) {
                 if (!notified) voice.present(QString::fromStdString(call->peer),call->video,false);
@@ -178,12 +192,13 @@ class LoginWindow final : public QWidget {
             callStatus.clear();
             voice.present(peer,call->video,call->incoming);
         }
-#else
+#endif
         number.setEnabled(!call);
         dial.setVisible(!call);
         accept.setVisible(call && call->incoming);
         stop.setVisible(bool(call));
         mute.setVisible(call && call->connected && !call->stopping);
+#ifndef LABLINK_INTEGRATED
         if (call && call->incoming && !notified) {
             notified = true;
             showNormal();
@@ -212,7 +227,7 @@ class LoginWindow final : public QWidget {
         if (offline) text = "连接中断 · 正在重连";
         if (call->stopping) text = "正在结束";
 #ifdef LABLINK_INTEGRATED
-        phone.callBar->setText(voice.displayName()+"   ·   "+text+"   "+callTime()+"     返回通话窗口");
+        callStatus.setText(voice.displayName()+" · "+text+" "+callTime());
 #if PJMEDIA_HAS_VIDEO
         if (call->video && call->connected) {
             voice.hide();
@@ -250,15 +265,27 @@ class LoginWindow final : public QWidget {
                     callStatus.setText("请输入其他成员的数字分机号");
                     return;
                 }
+#ifdef LABLINK_INTEGRATED
+                phone.history.begin(id,false,video);
+#endif
                 acc->dial(id.toStdString(), server.text().trimmed().toStdString(), video);
             } else if (call && !call->ended) {
                 if (button == &accept && call->incoming) call->reply(PJSIP_SC_OK);
-                if (button == &stop) call->stop();
+                if (button == &stop) {
+#if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
+                    if (call->video) clearVideo();
+#endif
+                    call->stop();
+                }
                 if (button == &mute && call->connected) call->toggleMute();
 #if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
                 if (button == phone.video->camera && call->connected && !call->stopping) {
-                    call->toggleVideoSending();
+                    localView.reset();
+                    phone.video->preview->clear();
+                    call->toggleCamera();
                 }
+                if (button == phone.video->speaker && call->connected && !call->stopping)
+                    call->toggleSpeaker();
 #endif
             }
             refreshPhone();
@@ -266,6 +293,7 @@ class LoginWindow final : public QWidget {
             const auto message = QString("通话操作失败（PJ %1），请检查音视频设备").arg(e.status);
             callStatus.setText(message);
 #ifdef LABLINK_INTEGRATED
+            if (!call) phone.history.finish(0,false,false,true);
             if (!call && (button == &dial || button == phone.dialVideo)) {
                 voice.present(number.text().trimmed(),button == phone.dialVideo,false);
                 voice.showFailure(message,false);
@@ -284,11 +312,15 @@ class LoginWindow final : public QWidget {
 #endif
 #ifdef LABLINK_INTEGRATED
         if (state == State::Online) {
-            phone.setIdentity(extension.text().trimmed());
+            phone.setIdentity(extension.text().trimmed(), server.text().trimmed(),engine.account()->getId());
+            presence.start(*engine.account(),server.text().trimmed(),extension.text().trimmed(),
+                           phone.contactNumbers());
+            presenceClock.start();
             refreshPhone();
             phone.show();
             hide();
         } else {
+            presence.clear();
             show();
             phone.hide();
         }
@@ -310,6 +342,11 @@ class LoginWindow final : public QWidget {
     }
 
     void finish(const QString& message, bool error = true) {
+#ifdef LABLINK_INTEGRATED
+        presence.clear();
+        phone.hide();
+        phone.history.finish(0,false,false,true);
+#endif
         timer.stop();
         if (offline) networkState(false);
 #if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
@@ -372,6 +409,14 @@ class LoginWindow final : public QWidget {
             } else if (phase == State::Online) {
                 acc->checkNetwork();
                 refreshPhone();
+#ifdef LABLINK_INTEGRATED
+                if (presenceClock.elapsed()>=500) {
+                    presenceClock.restart();
+                    presence.refresh([this](const QString& number,lablink::Presence state){
+                        phone.setPresence(number,state);
+                    });
+                }
+#endif
             } else if (phase != State::Online && elapsed.elapsed() > 15000) {
                 finish(phase == State::Unregistering ? "注销超时，未收到服务器确认。" :
                        "登录超时，请检查虚拟机和服务器地址。");
@@ -441,6 +486,7 @@ public:
                 voice.hide();
                 number.setText(voice.lastTarget());
                 if (voice.primary()->property("editNumber").toBool()) {
+                    phone.showDialer();
                     phone.showNormal();
                     phone.raise();
                     phone.activateWindow();
@@ -458,7 +504,7 @@ public:
             if (voice.isFinished()) voice.hide();
             else phoneAction(&stop);
         });
-        connect(phone.callBar,&QPushButton::clicked,this,[this]{
+        connect(phone.returnToCall,&QPushButton::clicked,this,[this]{
             QWidget* target = &voice;
             if (phone.video->isVisible()) target = phone.video;
             if (target->isMinimized()) target->showNormal();
@@ -469,6 +515,7 @@ public:
         connect(phone.dialVideo,&QPushButton::clicked,this,[this]{ phoneAction(phone.dialVideo); });
         connect(phone.video->mic,&QPushButton::clicked,this,[this]{ phoneAction(&mute); });
         connect(phone.video->camera,&QPushButton::clicked,this,[this]{ phoneAction(phone.video->camera); });
+        connect(phone.video->speaker,&QPushButton::clicked,this,[this]{ phoneAction(phone.video->speaker); });
         connect(phone.video,&QDialog::finished,this,[this]{ phoneAction(&stop); });
 #else
         phone.dialVideo->setEnabled(false);

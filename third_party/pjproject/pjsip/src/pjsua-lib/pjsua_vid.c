@@ -936,6 +936,10 @@ on_error:
 }
 
 
+#if PJMEDIA_VIDEO_DEV_HAS_DSHOW
+extern void pjmedia_dshow_close_capture(pjmedia_vid_dev_stream *strm);
+#endif
+
 static void free_vid_win(pjsua_vid_win_id wid)
 {
     pjsua_vid_win *w = &pjsua_var.win[wid];
@@ -946,23 +950,14 @@ static void free_vid_win(pjsua_vid_win_id wid)
     PJ_LOG(4,(THIS_FILE, "Window %d: destroying..", wid));
     pj_log_push_indent();
 
-    /* Mark the window as being torn down and snapshot the underlying
-     * vid_ports / conf slots under PJSUA_LOCK, then clear them out
-     * of the window so that anything else reading pjsua_var.win[wid]
-     * concurrently (e.g. another call's pjsua_vid_stop_stream() that
-     * shares this preview window, or vid_preview_get_win() about to
-     * inc_vid_win() this slot) sees is_destroying == PJ_TRUE and
-     * vp_cap == NULL / vp_rend == NULL and skips the slot, instead of
-     * dereferencing a vid_port whose underlying cbar stream is about
-     * to be freed by the destroy calls below.
-     *
-     * dec_vid_win() already sets is_destroying before calling us, but
-     * free_vid_win() is also reached from create_vid_win()'s on_error
-     * path and from pjsua_vid_subsys_destroy() — those don't go
-     * through dec_vid_win(), so we set the flag here too. Idempotent
-     * either way.
-     */
+    /* dec_vid_win holds the recursive lock until we claim the window.
+     * Creation failures and subsystem teardown also enter directly. */
     PJSUA_LOCK();
+    if (w->is_destroying) {
+        PJSUA_UNLOCK();
+        pj_log_pop_indent();
+        return;
+    }
     w->is_destroying = PJ_TRUE;
     vp_cap    = w->vp_cap;
     vp_rend   = w->vp_rend;
@@ -982,6 +977,9 @@ static void free_vid_win(pjsua_vid_win_id wid)
             pjsua_vid_conf_remove_port(cap_slot);
         pjmedia_event_unsubscribe(NULL, &call_media_on_event, NULL, vp_cap);
         pjmedia_vid_port_stop(vp_cap);
+#if PJMEDIA_VIDEO_DEV_HAS_DSHOW
+        pjmedia_dshow_close_capture(pjmedia_vid_port_get_stream(vp_cap));
+#endif
         pjmedia_vid_port_destroy(vp_cap);
     }
     if (vp_rend) {
@@ -1016,7 +1014,7 @@ static void inc_vid_win(pjsua_vid_win_id wid)
 static void dec_vid_win(pjsua_vid_win_id wid)
 {
     pjsua_vid_win *w;
-    pj_bool_t need_free = PJ_FALSE;
+
 
     pj_assert(wid >= 0 && wid < PJSUA_MAX_VID_WINS);
 
@@ -1032,28 +1030,9 @@ static void dec_vid_win(pjsua_vid_win_id wid)
         PJSUA_UNLOCK();
         return;
     }
-    if (--w->ref_cnt == 0) {
-        /* Mark the window as being destroyed *before* we release
-         * PJSUA_LOCK inside free_vid_win(): a concurrent inc/dec on
-         * the same wid (e.g. another call sharing this Colorbar
-         * preview) would otherwise touch half-destroyed state and
-         * double-destroy the cbar stream, racing the cbar clock
-         * thread vs pool release.
-         *
-         * The flag is cleared (via pj_bzero) only by the final
-         * pjsua_vid_win_reset() at the tail of free_vid_win(),
-         * which is also what returns the slot to the allocator.
-         * Until then, the slot stays "not selectable" in
-         * vid_preview_get_win(), the create_vid_win() slot
-         * allocator, the enumeration, and another inc/dec.
-         */
-        w->is_destroying = PJ_TRUE;
-        need_free = PJ_TRUE;
-    }
-    PJSUA_UNLOCK();
-
-    if (need_free)
+    if (--w->ref_cnt == 0)
         free_vid_win(wid);
+    PJSUA_UNLOCK();
 }
 
 /* Initialize video call media */
@@ -1469,15 +1448,33 @@ on_error:
 /* Internal function to stop video stream */
 void pjsua_vid_stop_stream(pjsua_call_media *call_med)
 {
-    pjmedia_vid_stream *strm = call_med->strm.v.stream;
+    pjmedia_vid_stream *strm;
+    pjsua_vid_win_id cap_id, rdr_id;
+    pjsua_conf_port_id enc_slot, dec_slot;
     pjmedia_rtcp_stat stat;
     pjmedia_vid_stream_info prev_vid_si;
     unsigned num_locks = 0;
 
     pj_assert(call_med->type == PJMEDIA_TYPE_VIDEO);
 
-    if (!strm)
+    /* Claim this stream before dropping locks or dispatching events.
+     * A nested stop must not consume the same window references. */
+    PJSUA_LOCK();
+    strm = call_med->strm.v.stream;
+    if (!strm) {
+        PJSUA_UNLOCK();
         return;
+    }
+    call_med->strm.v.stream = NULL;
+    cap_id = call_med->strm.v.cap_win_id;
+    rdr_id = call_med->strm.v.rdr_win_id;
+    enc_slot = call_med->strm.v.strm_enc_slot;
+    dec_slot = call_med->strm.v.strm_dec_slot;
+    call_med->strm.v.cap_win_id = PJSUA_INVALID_ID;
+    call_med->strm.v.rdr_win_id = PJSUA_INVALID_ID;
+    call_med->strm.v.strm_enc_slot = PJSUA_INVALID_ID;
+    call_med->strm.v.strm_dec_slot = PJSUA_INVALID_ID;
+    PJSUA_UNLOCK();
 
     PJ_LOG(4,(THIS_FILE, "Stopping video stream.."));
     pj_log_push_indent();
@@ -1501,8 +1498,8 @@ void pjsua_vid_stop_stream(pjsua_call_media *call_med)
      * have already freed the window — its vp_cap / vp_rend are NULL
      * and re-stopping or unsubscribing would dereference NULL.
      */
-    if (call_med->strm.v.cap_win_id != PJSUA_INVALID_ID) {
-        pjsua_vid_win *w = &pjsua_var.win[call_med->strm.v.cap_win_id];
+    if (cap_id != PJSUA_INVALID_ID) {
+        pjsua_vid_win *w = &pjsua_var.win[cap_id];
         pjmedia_vid_port *vp_cap;
 
         /* Snapshot vp_cap so a racing free_vid_win() that clears
@@ -1518,10 +1515,10 @@ void pjsua_vid_stop_stream(pjsua_call_media *call_med)
                                       vp_cap);
         }
     }
-    if (call_med->strm.v.rdr_win_id != PJSUA_INVALID_ID) {
+    if (rdr_id != PJSUA_INVALID_ID) {
         pj_status_t status;
         pjmedia_port *media_port;
-        pjsua_vid_win *w = &pjsua_var.win[call_med->strm.v.rdr_win_id];
+        pjsua_vid_win *w = &pjsua_var.win[rdr_id];
         pjmedia_vid_port *vp_rend;
 
         PJSUA_LOCK();
@@ -1620,20 +1617,18 @@ void pjsua_vid_stop_stream(pjsua_call_media *call_med)
         PJSUA_RELOCK(num_locks);
     }
 
-    if (call_med->strm.v.cap_win_id != PJSUA_INVALID_ID) {
+    if (cap_id != PJSUA_INVALID_ID) {
         /* Decrement ref count of preview video window */
-        dec_vid_win(call_med->strm.v.cap_win_id);
-        call_med->strm.v.cap_win_id = PJSUA_INVALID_ID;
+        dec_vid_win(cap_id);
         
         PJ_LOG(4,(THIS_FILE, "Call %d media %d: Preview video window "
                              "released", call_med->call->index,
                              call_med->idx));
     }
 
-    if (call_med->strm.v.rdr_win_id != PJSUA_INVALID_ID) {
+    if (rdr_id != PJSUA_INVALID_ID) {
         /* Decrement ref count of stream video window */
-        dec_vid_win(call_med->strm.v.rdr_win_id);
-        call_med->strm.v.rdr_win_id = PJSUA_INVALID_ID;
+        dec_vid_win(rdr_id);
 
         PJ_LOG(4,(THIS_FILE, "Call %d media %d: Stream video window "
                              "released", call_med->call->index,
@@ -1642,13 +1637,11 @@ void pjsua_vid_stop_stream(pjsua_call_media *call_med)
     PJSUA_UNLOCK();
 
     /* Unregister video stream ports (encode+decode) from conference */
-    if (call_med->strm.v.strm_enc_slot != PJSUA_INVALID_ID) {
-        pjsua_vid_conf_remove_port(call_med->strm.v.strm_enc_slot);
-        call_med->strm.v.strm_enc_slot = PJSUA_INVALID_ID;
+    if (enc_slot != PJSUA_INVALID_ID) {
+        pjsua_vid_conf_remove_port(enc_slot);
     }
-    if (call_med->strm.v.strm_dec_slot != PJSUA_INVALID_ID) {
-        pjsua_vid_conf_remove_port(call_med->strm.v.strm_dec_slot);
-        call_med->strm.v.strm_dec_slot = PJSUA_INVALID_ID;
+    if (dec_slot != PJSUA_INVALID_ID) {
+        pjsua_vid_conf_remove_port(dec_slot);
     }
 
     /* Don't check for direction and transmitted packets count as we
@@ -1672,7 +1665,6 @@ void pjsua_vid_stop_stream(pjsua_call_media *call_med)
     }
 
     pjmedia_vid_stream_destroy(strm);
-    call_med->strm.v.stream = NULL;
 
     pj_log_pop_indent();
 }

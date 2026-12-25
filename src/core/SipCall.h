@@ -2,6 +2,9 @@
 #include <pjsua2.hpp>
 #include <string>
 #include "CallProgress.h"
+#include <memory>
+#include <vector>
+#include <algorithm>
 
 namespace lablink {
 // Account owns the call until the disconnect callback has returned.
@@ -16,10 +19,12 @@ public:
     using pj::Call::Call;
     std::string peer;
     bool connected = false, ended = false, muted = false, audioError = false;
-    bool incoming = false, stopping = false;
+    bool incoming = false, stopping = false, cancelled = false;
+    // Retain transient states across callbacks within a single poll.
+    bool wasConnected = false, rejectedLocally = false;
     CallProgress progress;
     int code = 0;
-    bool video = false, sending = true;
+    bool video = false, sending = true, speakerMuted = false;
     int remoteSlot = -1, encoderSlot = -1;
     unsigned mediaRevision = 0;
 
@@ -42,26 +47,40 @@ public:
     void stop(bool timeout = false) {
         if (ended || stopping) return;
         using End = CallProgress::LocalEnd;
-        if (incoming) {
-            reply(PJSIP_SC_DECLINE);
-            progress.local = End::Decline;
-            return;
-        }
-        // hangup() may synchronously change connected and code.
+        // PJSUA can dispatch callbacks before hangup() returns.
+        stopping = true;
         const auto reason = progress.established || progress.inbound ? End::Hangup :
                             timeout ? End::Timeout : End::Cancel;
-        pj::CallOpParam op;
-        hangup(op);
-        progress.local = reason;
-        stopping = true;
+        try {
+            if (incoming) {
+                reply(PJSIP_SC_DECLINE);
+                progress.local = End::Decline;
+                rejectedLocally = true;
+                return;
+            }
+            pj::CallOpParam op;
+            hangup(op);
+            progress.local = reason;
+            cancelled = reason == End::Cancel;
+        } catch (...) {
+            stopping = false;
+            throw;
+        }
     }
 #if PJMEDIA_HAS_VIDEO
-    void toggleVideoSending() {
+    void toggleCamera() {
         vidSetStream(sending ? PJSUA_CALL_VID_STRM_STOP_TRANSMIT :
                      PJSUA_CALL_VID_STRM_START_TRANSMIT, pj::CallVidSetStreamParam());
         sending = !sending;
     }
 #endif
+    void toggleSpeaker() {
+        auto audio = getAudioMedia(-1);
+        auto& playback = pj::Endpoint::instance().audDevManager().getPlaybackDevMedia();
+        if (speakerMuted) audio.startTransmit(playback);
+        else audio.stopTransmit(playback);
+        speakerMuted = !speakerMuted;
+    }
     void toggleMute() {
         muted = !muted;
         try { routeMic(); }
@@ -73,6 +92,7 @@ public:
             code = info.lastStatusCode;
             connected = info.state == PJSIP_INV_STATE_CONFIRMED;
             if (connected) progress.confirm();
+            if (connected) wasConnected = true;
             ended = info.state == PJSIP_INV_STATE_DISCONNECTED;
         } catch (const pj::Error&) { ended = !isActive(); }
     }
@@ -96,12 +116,27 @@ public:
                 if (stream.type != PJMEDIA_TYPE_AUDIO ||
                     stream.status != PJSUA_CALL_MEDIA_ACTIVE) continue;
                 auto audio = getAudioMedia(stream.index);
-                audio.startTransmit(pj::Endpoint::instance().audDevManager().getPlaybackDevMedia());
+                if (!speakerMuted)
+                    audio.startTransmit(pj::Endpoint::instance().audDevManager().getPlaybackDevMedia());
                 if (!muted) routeMic();
                 audioError = false;
                 break;
             }
         } catch (const pj::Error&) { audioError = true; }
+    }
+};
+
+// Media transport setup may defer the 486 response. Destroying a pending
+// pj::Call implicitly hangs it up with 603, so retain it until disconnected.
+class BusyReplies {
+    std::vector<std::unique_ptr<SipCall>> pending;
+public:
+    void send(pj::Account& account, int id) {
+        pending.erase(std::remove_if(pending.begin(),pending.end(),
+            [](const auto& call){ return call->ended; }),pending.end());
+        auto call = std::make_unique<SipCall>(account,id);
+        call->reply(PJSIP_SC_BUSY_HERE);
+        pending.push_back(std::move(call));
     }
 };
 }
