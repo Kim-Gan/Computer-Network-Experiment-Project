@@ -16,7 +16,7 @@ public:
                const std::string& password) {
         pj::AccountConfig cfg;
 #if PJMEDIA_HAS_VIDEO
-        cfg.videoConfig.autoTransmitOutgoing = true;
+        cfg.videoConfig.autoTransmitOutgoing = false;
         cfg.videoConfig.autoShowIncoming = false;
 #endif
         cfg.idUri = "sip:" + extension + "@" + server;

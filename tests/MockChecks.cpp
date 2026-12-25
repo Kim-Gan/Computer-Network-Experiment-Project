@@ -1,4 +1,5 @@
 #include "ui/main/MainWindow.h"
+#include "core/CameraState.h"
 #include "ui/video/VideoWindow.h"
 #include "media/DeviceManager.h"
 #include <QtWidgets>
@@ -34,7 +35,32 @@ bool checkContactPersistence() {
         && rows.first().favorite;
 }
 
+static bool checkCameraMessages() {
+    lablink::CameraState sender, receiver;
+    const auto now = std::chrono::steady_clock::now();
+    sender.publish(false);
+    const auto off = sender.next(now);
+    if (off.empty() || !sender.next(now).empty()) return false;
+    receiver.receive(sender.next(now + std::chrono::seconds(1)));
+    const auto lostAck = receiver.next();
+    if (!receiver.peerOff || lostAck.empty() || !sender.unconfirmed()) return false;
+    receiver.receive(off);
+    sender.receive(receiver.next());
+    if (!sender.confirmed()) return false;
+    sender.publish(true);
+    sender.receive(lostAck);
+    if (sender.confirmed()) return false;
+    receiver.receive(sender.next());
+    receiver.receive(off);
+    receiver.receive("LabLink-Camera/1 2 off");
+    receiver.receive("LabLink-Camera/1 4294967296 off");
+    receiver.receive("LabLink-Camera/1 3 off extra");
+    sender.receive(receiver.next());
+    return sender.confirmed() && !receiver.peerOff;
+}
+
 int runChecks(MainWindow &w) {
+    if (!checkCameraMessages()) return 101;
     using namespace lablink;
     if (recommendDevice(DeviceKind::Camera,{{2,"ASUS IR camera",{}},{7,"ASUS FHD webcam",{}}}).id!=7 ||
         recommendDevice(DeviceKind::Camera,{{4,"Integrated IR Camera",{}},{3,"Integrated Camera",{}},
