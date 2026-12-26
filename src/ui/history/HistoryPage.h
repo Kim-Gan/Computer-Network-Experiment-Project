@@ -18,7 +18,8 @@ private:
     QComboBox* filter;
     QLineEdit* search;
     QLabel* summary;
-    QPushButton* redial;
+    QPushButton *redial, *details;
+    void showDetails();
     QString warning;
     bool busy = false;
     void applyFilter();

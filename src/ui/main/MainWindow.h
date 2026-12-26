@@ -1,5 +1,6 @@
 #pragma once
 #include <QWidget>
+#include <functional>
 #include "mock/MockCall.h"
 #include "contacts/ContactRepository.h"
 #include "contacts/Presence.h"
@@ -17,11 +18,14 @@ public:
     QPushButton *logout = nullptr, *answer = nullptr, *mute = nullptr;
     void setIdentity(const QString& extension, const QString& server, int accountId = -1);
     void showDialer();
+    QPushButton *record = nullptr;
+    bool transcribing = false;
     QPushButton* returnToCall = nullptr;
     void setBusy(bool busy);
     QString contactNameFor(const QString& peer) const;
     QStringList contactNumbers() const;
     void setPresence(const QString& peer,lablink::Presence state);
+    std::function<void(const QString&)> transcribeFolder;
     MockCall call;
     lablink::CallHistory history;
     VideoWindow *video = nullptr;
