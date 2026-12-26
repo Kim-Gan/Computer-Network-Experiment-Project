@@ -155,7 +155,9 @@ class LoginWindow final : public QWidget {
         phone.video->preview->clear();
     }
     void updateVideo(lablink::SipCall& call, const QString& time) {
+        call.pollCamera();
         auto* v = phone.video;
+        v->findChild<QLabel*>("modeLabel")->setText(call.cameraState.unconfirmed() ? "摄像头状态未获对方确认" : "视频通话");
         if (!frameClock.isValid() || revision != call.mediaRevision) {
             localView.reset();
             remoteView.reset();
@@ -173,13 +175,18 @@ class LoginWindow final : public QWidget {
         v->camera->setChecked(call.sending);
         if (frameClock.elapsed() < 50) return;
         frameClock.restart();
-        if (call.remoteSlot >= 0) {
+        if (call.cameraState.peerOff) {
+            remoteView.reset();
+            v->remote->setText("对方已关闭摄像头");
+        } else if (call.remoteSlot >= 0) {
+            if (v->remote->text() == "对方已关闭摄像头")
+                v->remote->setText("等待对方画面…");
             if (remoteView.attach(call.remoteSlot, 640, 480)) remoteView.paint(v->remote);
             else v->remote->setText("远端视频连接失败");
         }
         if (!call.sending || call.encoderSlot < 0) {
             localView.reset();
-            v->preview->setText(call.sending ? "未启用上行视频" : "摄像头已关闭");
+            v->preview->setText(call.cameraError ? "摄像头启动失败，请重试" : call.sending ? "未启用上行视频" : "摄像头已关闭");
             return;
         }
         pjsua_vid_conf_port_info info{};
@@ -360,7 +367,13 @@ class LoginWindow final : public QWidget {
                 if (button == phone.video->camera && call->connected && !call->stopping) {
                     localView.reset();
                     phone.video->preview->clear();
-                    call->toggleCamera();
+                    try { call->toggleCamera(); }
+                    catch (const pj::Error&) {
+                        phone.video->camera->setChecked(call->sending);
+                        if (!call->sending) call->cameraError = true;
+                        throw;
+                    }
+                    if (!call->sending) phone.video->preview->setText("摄像头已关闭");
                 }
                 if (button == phone.video->speaker && call->connected && !call->stopping)
                     call->toggleSpeaker();

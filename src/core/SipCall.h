@@ -1,5 +1,6 @@
 #pragma once
 #include <pjsua2.hpp>
+#include "CameraState.h"
 #include <string>
 #include "CallProgress.h"
 #include "CallRecording.h"
@@ -87,10 +88,39 @@ public:
         }
     }
 #if PJMEDIA_HAS_VIDEO
+    CameraState cameraState;
+    bool cameraError = false;
+    unsigned startedRevision = 0;
+    void onInstantMessage(pj::OnInstantMessageParam& msg) override {
+        if (video && !ended && !stopping && msg.contentType == "text/plain")
+            cameraState.receive(msg.msgBody);
+    }
+    // Poll outside SIP callbacks. Never auto-reopen a camera after user opt-out.
+    void pollCamera() {
+        if (!video || !connected || stopping || ended) return;
+        if (encoderSlot >= 0 && startedRevision != mediaRevision) {
+            startedRevision = mediaRevision;
+            if (sending) {
+                try {
+                    if (!vidStreamIsRunning(-1,PJMEDIA_DIR_ENCODING))
+                        vidSetStream(PJSUA_CALL_VID_STRM_START_TRANSMIT, pj::CallVidSetStreamParam());
+                } catch (const pj::Error&) { sending = false; cameraError = true; }
+            }
+            cameraState.publish(sending);
+        }
+        pj::SendInstantMessageParam msg;
+        msg.content = cameraState.next();
+        if (msg.content.empty()) return;
+        msg.contentType = "text/plain";
+        try { sendInstantMessage(msg); }
+        catch (const pj::Error&) { /* State retry or duplicate peer request will recover. */ }
+    }
     void toggleCamera() {
         vidSetStream(sending ? PJSUA_CALL_VID_STRM_STOP_TRANSMIT :
                      PJSUA_CALL_VID_STRM_START_TRANSMIT, pj::CallVidSetStreamParam());
         sending = !sending;
+        cameraError = false;
+        cameraState.publish(sending);
     }
 #endif
     void toggleSpeaker() {
@@ -134,7 +164,7 @@ public:
                 const auto& m = info.media[i];
                 if (m.type != PJMEDIA_TYPE_VIDEO || m.status != PJSUA_CALL_MEDIA_ACTIVE) continue;
                 remoteSlot = m.stream.vid.dec_slot;
-                encoderSlot = m.stream.vid.enc_slot;
+                if (m.dir & PJMEDIA_DIR_ENCODING) encoderSlot = m.stream.vid.enc_slot;
                 break;
             }
         }

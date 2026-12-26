@@ -51,7 +51,7 @@ int main(int argc, char** argv) try {
     pj::AccountConfig ac;
     ac.idUri = "sip:loop@127.0.0.1";
     ac.mediaConfig.transportConfig.boundAddress = "127.0.0.1";
-    ac.videoConfig.autoTransmitOutgoing = true;
+    ac.videoConfig.autoTransmitOutgoing = false;
     for (unsigned i = 0; i < pjsua_vid_dev_count(); ++i) {
         pjmedia_vid_dev_info dev{};
         if (pjsua_vid_dev_get_info(i,&dev) == PJ_SUCCESS &&
@@ -122,6 +122,8 @@ int main(int argc, char** argv) try {
             while (time.elapsed() < 8000) {
                 ep.libHandleEvents(10);
                 app.processEvents();
+                outgoing.pollCamera();
+                if (peer) peer->pollCamera();
                 if (done()) return true;
             }
             return false;
@@ -186,6 +188,12 @@ int main(int argc, char** argv) try {
             return pjsua_vid_conf_get_port_info(outgoing.encoderSlot,&info)==PJ_SUCCESS &&
                    !info.transmitter_cnt && outgoing.vidStreamIsRunning(-1,PJMEDIA_DIR_DECODING);
         })) return 28;
+        b.clear();
+        if (!wait([&]{
+            tx.paint(&b);
+            return peer->cameraState.peerOff && outgoing.cameraState.confirmed() &&
+                !b.pixmap().isNull() && routed(audio,0) && routed(0,audio);
+        })) return 35;
         // Both loopback endpoints share a device. Release the last owner as well.
         peer->toggleCamera();
         if (!wait([&]{return !pjsua_vid_dev_is_active(ac.videoConfig.defaultCaptureDevice);})) return 29;
@@ -198,6 +206,12 @@ int main(int argc, char** argv) try {
                 info.transmitter_cnt && local.attach(info.transmitters[0],320,240)) local.paint(&c);
             return camera ? !c.pixmap().isNull() : hasColor(c);
         })) return 30;
+        a.clear();
+        if (!wait([&]{
+            rx.paint(&a);
+            return !peer->cameraState.peerOff && outgoing.cameraState.confirmed() &&
+                !outgoing.cameraState.peerOff && peer->cameraState.confirmed() && !a.pixmap().isNull();
+        })) return 36;
         std::puts("Camera released and fresh preview received");
         bool resumed = outgoing.vidStreamIsRunning(-1,PJMEDIA_DIR_ENCODING);
         auto& caller = hangupFromPeer ? *peer : outgoing;
