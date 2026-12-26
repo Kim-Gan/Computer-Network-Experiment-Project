@@ -20,7 +20,12 @@ private:
     MainWindow* phone;
     QComboBox *segments;
     QPlainTextEdit *transcript, *notes;
-    QProcess* mixer = nullptr;
+    bool mixing = false;
+    QPushButton* mode = nullptr;
+    class QSslSocket* connection = nullptr;
+    QByteArray remoteJob;
+    void pairAI();
+    void remoteAI(bool summary);
     QPushButton* saveAudio;
     bool complete = false;
     QPushButton* generate;

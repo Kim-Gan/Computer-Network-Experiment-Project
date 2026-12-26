@@ -2,7 +2,7 @@ qt_standard_project_setup()
 qt_add_executable(LabLink WIN32 main.cpp mock/MockCall.h
     ui/call/VoiceCallWindow.cpp ui/call/VoiceCallWindow.ui
     contacts/ContactRepository.cpp
-    ui/history/HistoryPage.cpp ui/history/CallDetails.cpp
+    ui/history/HistoryPage.cpp ui/history/CallDetails.cpp ui/history/LanAI.h ui/history/MixWav.h
     ui/settings/DevicePage.cpp media/DeviceManager.cpp
     ui/main/MainWindow.cpp ui/main/MainWindow.ui
     ui/video/VideoWindow.cpp ui/video/VideoWindow.ui

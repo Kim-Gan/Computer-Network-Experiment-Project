@@ -385,6 +385,7 @@ class LoginWindow final : public QWidget {
 #ifdef LABLINK_INTEGRATED
         if (state != State::Online) {
             CallDetails::closeAll(&phone);
+            phone.setProperty("lanCode",QVariant());
             transcriptPath.clear();
             if (transcription.state() != QProcess::NotRunning) transcription.kill();
             voice.hide();
