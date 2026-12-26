@@ -2,6 +2,7 @@
 #include <pjsua2.hpp>
 #include <string>
 #include "CallProgress.h"
+#include "CallRecording.h"
 #include <memory>
 #include <vector>
 #include <algorithm>
@@ -28,6 +29,23 @@ public:
     int remoteSlot = -1, encoderSlot = -1;
     unsigned mediaRevision = 0;
 
+    CallRecording recording;
+    bool recordingInterrupted = false;
+    int recordedSlot = -1;
+    bool startRecording(const std::string& directory) {
+        if (!connected || ended || stopping || audioError || recording.active()) return false;
+        auto audio = getAudioMedia(-1);
+        auto& mic = pj::Endpoint::instance().audDevManager().getCaptureDevMedia();
+        recording.start(mic,audio,muted,directory);
+        recordedSlot = audio.getPortId();
+        recordingInterrupted = false;
+        return true;
+    }
+    void interruptRecording() {
+        if (!recording.active()) return;
+        recording.stop();
+        recordingInterrupted = true;
+    }
     void dial(const std::string& uri) {
         pj::CallOpParam op(true);
         op.opt.audioCount = 1;
@@ -59,6 +77,7 @@ public:
                 return;
             }
             pj::CallOpParam op;
+            recording.stop();
             hangup(op);
             progress.local = reason;
             cancelled = reason == End::Cancel;
@@ -82,9 +101,17 @@ public:
         speakerMuted = !speakerMuted;
     }
     void toggleMute() {
+        if (!muted) {
+            try { recording.mute(true); }
+            catch (const pj::Error&) { interruptRecording(); }
+        }
         muted = !muted;
         try { routeMic(); }
-        catch (...) { muted = !muted; throw; }
+        catch (...) { muted = !muted; interruptRecording(); throw; }
+        if (!muted) {
+            try { recording.mute(false); }
+            catch (const pj::Error&) { interruptRecording(); }
+        }
     }
     void onCallState(pj::OnCallStateParam&) override {
         try {
@@ -95,6 +122,7 @@ public:
             if (connected) wasConnected = true;
             ended = info.state == PJSIP_INV_STATE_DISCONNECTED;
         } catch (const pj::Error&) { ended = !isActive(); }
+        if (ended || stopping) recording.stop();
     }
     void onCallMediaState(pj::OnCallMediaStateParam&) override {
 #if PJMEDIA_HAS_VIDEO
@@ -111,6 +139,7 @@ public:
             }
         }
 #endif
+        bool sameSource = false;
         try {
             for (const auto& stream : getInfo().media) {
                 if (stream.type != PJMEDIA_TYPE_AUDIO ||
@@ -119,10 +148,12 @@ public:
                 if (!speakerMuted)
                     audio.startTransmit(pj::Endpoint::instance().audDevManager().getPlaybackDevMedia());
                 if (!muted) routeMic();
+                sameSource = audio.getPortId() == recordedSlot;
                 audioError = false;
                 break;
             }
         } catch (const pj::Error&) { audioError = true; }
+        if (!sameSource) interruptRecording();
     }
 };
 

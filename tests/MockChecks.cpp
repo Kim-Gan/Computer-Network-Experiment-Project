@@ -1,4 +1,5 @@
 #include "ui/main/MainWindow.h"
+#include "ui/history/CallDetails.h"
 #include "ui/video/VideoWindow.h"
 #include "media/DeviceManager.h"
 #include <QtWidgets>
@@ -96,7 +97,48 @@ bool checkContactPersistence() {
         && rows.first().favorite;
 }
 
+static bool checkSegments(MainWindow& phone) {
+    using namespace lablink;
+    const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto root = QDir::temp().filePath("LabLink-" + id);
+    if (!QDir().mkdir(root)) return false;
+    struct Cleanup {
+        QString root;
+        QStringList folders;
+        ~Cleanup() {
+            for (auto& folder : folders) {
+                QFile::remove(folder+"/transcript.txt");
+                QDir().rmdir(folder);
+            }
+            QDir().rmdir(root);
+        }
+    } cleanup{root,{}};
+    for (int i=0;i<2;++i) {
+        auto folder = root + "/" + segmentName(id);
+        if (!QDir().mkdir(folder)) return false;
+        cleanup.folders.append(folder);
+        QFile text(folder+"/transcript.txt");
+        if (!text.open(QIODevice::WriteOnly) || text.write(folder.toUtf8())<0) return false;
+    }
+    auto paths = segments(root,id);
+    if (paths.size()!=2 || !segments(root,QUuid::createUuid().toString(QUuid::WithoutBraces)).isEmpty()
+        || recordingRoot({"test","1001"})==recordingRoot({"test","1002"})
+        || recordingRoot({"test","1001"})==recordingRoot({"other","1001"})) return false;
+    auto view = new CallDetails(&phone,"1002","test",paths);
+    view->show();
+    auto selector = view->findChild<QComboBox*>("recordingSegments");
+    auto transcript = view->findChild<QPlainTextEdit*>("segmentText");
+    if (!selector || !transcript || transcript->toPlainText()!=paths.first()) return false;
+    selector->setCurrentIndex(1);
+    const bool ok = transcript->toPlainText()==paths.last();
+    view->close();
+    return ok;
+}
+
 int runChecks(MainWindow &w) {
+    for (auto* button : w.findChildren<QPushButton*>())
+        if (button->text()=="我的录音" || button->text()=="离线转写") return 87;
+    if (!checkSegments(w)) return 86;
     if (int error = checkNetwork()) return error;
     if (int error = checkCallOutcomes()) return error;
 
@@ -336,7 +378,11 @@ int runChecks(MainWindow &w) {
         rows[1].result!="rejected" || rows[2].result!="answered" || rows[2].type!="video" ||
         rows[3].result!="answered" || rows[4].result!="cancelled") return 40;
     w.history.begin("1003",true,false);
+    const auto firstPath = w.history.nextSegment(), secondPath = w.history.nextSegment();
     w.history.finish(603,false,true);
+    const auto saved = w.history.records(error);
+    if (saved.isEmpty() || firstPath==secondPath || !firstPath.endsWith(saved.front().callId) ||
+        !secondPath.endsWith(saved.front().callId) || !w.history.nextSegment().isEmpty()) return 87;
     w.history.begin("1004",true,true);
     w.history.finish(487);
     w.history.finish(487);
@@ -356,9 +402,17 @@ int runChecks(MainWindow &w) {
         missed = i;
     }
     if (missed<0) return 43;
+    auto details = dialog->findChild<QPushButton*>("callDetails");
+    if (!details || details->isEnabled()) return 83;
+    table->selectRow(missed);
+    details->click();
+    auto view = w.findChild<QDialog*>("callDetailsView");
+    if (!view || !view->isVisible() || view->findChild<QPlainTextEdit*>("segmentText")) return 84;
+    view->close();
+    if (!redial->isEnabled() || !details->isEnabled()) return 85;
     table->selectRow(missed);
     query->setText("1002");
-    if (redial->isEnabled()) return 44;
+    if (redial->isEnabled() || details->isEnabled()) return 44;
     query->setText("周宁");
     table->selectRow(missed);
     redial->click();

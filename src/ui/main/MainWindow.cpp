@@ -1,4 +1,5 @@
 #include "ui/history/HistoryPage.h"
+#include "ui/history/CallDetails.h"
 #include "ui/settings/DevicePage.h"
 #include "ui_MainWindow.h"
 #include "MainWindow.h"
@@ -208,6 +209,9 @@ MainWindow::MainWindow(bool live) {
         returnToCall = new QPushButton(this);
         returnToCall->setStyleSheet("QPushButton{background:#16385e;color:white;padding:10px;border-radius:9px} QPushButton:hover{background:#21507d}");
         returnToCall->setText("返回通话窗口");
+        record = new QPushButton("开始录音",callBar);
+        record->setEnabled(false);
+        bar->addWidget(record);
         bar->addWidget(returnToCall);
         video = new VideoWindow(this, true);
         dialVideo->setText("视频呼叫");
@@ -363,6 +367,7 @@ void MainWindow::setIdentity(const QString& extension, const QString& server, in
     findChild<QToolButton*>("contactsNav")->setChecked(true);
     setBusy(false);
     settings->configure({server,extension},accountId);
+    CallDetails::closeAll(this);
     history.setAccount({server,extension});
     loadContacts({server,extension});
     findChild<QLabel*>("accountLabel")->setText("本机分机   " + extension);

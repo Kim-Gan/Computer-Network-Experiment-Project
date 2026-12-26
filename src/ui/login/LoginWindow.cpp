@@ -2,6 +2,15 @@
 #include "../call/CallMessage.h"
 #ifdef LABLINK_INTEGRATED
 #include "ui/main/MainWindow.h"
+#include "ui/history/CallDetails.h"
+#include <QDir>
+#include <QProcess>
+#include <QDialog>
+#include <QFile>
+#include <QFileInfo>
+#include <QDateTime>
+#include <QStandardPaths>
+#include <QUuid>
 #include "ui/call/VoiceCallWindow.h"
 #include "contacts/PresenceMonitor.h"
 #include "ui/video/VideoWindow.h"
@@ -48,6 +57,68 @@ class LoginWindow final : public QWidget {
     }
 #ifdef LABLINK_INTEGRATED
     MainWindow phone{true};
+    QString recordingDir;
+    QProcess transcription;
+    QString transcriptPath;
+
+    void startTranscription(const QString& folder) {
+        if (phase != State::Online || engine.account()->call || transcription.state()!=QProcess::NotRunning) return;
+        const auto root = recordingRoot();
+        if (folder.isEmpty() || QFileInfo(folder).canonicalPath() != QDir(root).canonicalPath()) {
+            QMessageBox::warning(&phone,"离线转写","请选择当前账号下的一次录音。");
+            return;
+        }
+        const auto launcher = QStandardPaths::findExecutable("py");
+        const auto python = launcher.isEmpty() ? QStandardPaths::findExecutable("python") : launcher;
+        const auto script = QDir(QString::fromUtf8(LABLINK_SCRIPT_DIR)).filePath("transcribe.py");
+        if (python.isEmpty() || !QFileInfo::exists(script)) {
+            QMessageBox::warning(&phone,"离线转写","请检查 Python 和 scripts/transcribe.py。");
+            return;
+        }
+        transcriptPath = folder + "/transcript.txt";
+        phone.transcribing = true;
+        QStringList args{"-I",script,folder};
+        if (!launcher.isEmpty()) args.prepend("-3");
+        transcription.start(python,args);
+    }
+
+    void endTranscription(bool success) {
+        phone.transcribing = false;
+        if (transcriptPath.isEmpty() || phase != State::Online) return;
+        QFile result(transcriptPath);
+        transcriptPath.clear();
+        if (!success || !result.open(QIODevice::ReadOnly)) {
+            auto message = QString::fromUtf8(transcription.readAllStandardError()).trimmed();
+            QMessageBox::warning(&phone,"转写失败",message.isEmpty() ? "请检查 Python、中文模型和录音文件。" : message.right(400));
+            return;
+        }
+        CallDetails::refreshOpen(&phone,QFileInfo(result).absolutePath());
+    }
+    QString recordingRoot() const {
+        return phone.history.recordingRoot();
+    }
+    void toggleRecording() {
+        auto* account = engine.account();
+        if (!account || !account->call) return;
+        auto& call = *account->call;
+        if (call.recording.active()) {
+            call.recording.stop();
+            refreshPhone();
+            return;
+        }
+        if (!call.connected || call.stopping || offline) return;
+        const auto dir = phone.history.nextSegment();
+        if (!dir.isEmpty() && !QDir(dir).exists() && QDir().mkpath(dir)) {
+            try {
+                if (call.startRecording(dir.toLocal8Bit().toStdString())) {
+                    recordingDir = dir;
+                    refreshPhone();
+                    return;
+                }
+            } catch (const pj::Error&) {}
+        }
+        QMessageBox::warning(&phone,"未能开始录音","请检查音频设备和保存目录权限。\n"+dir);
+    }
     VoiceCallWindow voice{&phone};
     lablink::PresenceMonitor presence;
     QElapsedTimer presenceClock;
@@ -181,6 +252,11 @@ class LoginWindow final : public QWidget {
         }
 #ifdef LABLINK_INTEGRATED
         phone.setBusy(bool(call));
+        const bool recording = call && call->recording.active();
+        phone.record->setEnabled(recording || (call && call->connected && !call->stopping &&
+                                              !offline && !call->audioError));
+        phone.record->setText(recording ? "● 停止录音" : "开始录音");
+        phone.record->setToolTip(recording ? "正在录制双方声音" : "请先征得对方同意，双方声音将分轨保存在本机");
         if (call && !notified) {
             notified = true;
             QString peer = QString::fromStdString(call->peer);
@@ -225,13 +301,15 @@ class LoginWindow final : public QWidget {
             if (call->audioError) text += " · 音频设备连接失败";
         }
         if (offline) text = "连接中断 · 正在重连";
+        if (call->recording.active()) text += " · 录音中";
+        else if (call->recordingInterrupted) text += " · 录音已中断";
         if (call->stopping) text = "正在结束";
 #ifdef LABLINK_INTEGRATED
         callStatus.setText(voice.displayName()+" · "+text+" "+callTime());
 #if PJMEDIA_HAS_VIDEO
         if (call->video && call->connected) {
             voice.hide();
-            if (!call->stopping) updateVideo(*call, (offline ? "连接中断 " : "通话中 ") + callTime());
+            if (!call->stopping) updateVideo(*call, text + " " + callTime());
             return;
         }
 #endif
@@ -306,6 +384,9 @@ class LoginWindow final : public QWidget {
         phase = state;
 #ifdef LABLINK_INTEGRATED
         if (state != State::Online) {
+            CallDetails::closeAll(&phone);
+            transcriptPath.clear();
+            if (transcription.state() != QProcess::NotRunning) transcription.kill();
             voice.hide();
             notified = false;
         }
@@ -521,6 +602,14 @@ public:
         phone.dialVideo->setEnabled(false);
         phone.dialVideo->setText("未编译视频支持");
 #endif
+        phone.transcribeFolder = [this](const QString& folder){ startTranscription(folder); };
+        connect(&transcription,&QProcess::finished,this,[this](int code,QProcess::ExitStatus status){
+            endTranscription(code == 0 && status == QProcess::NormalExit);
+        });
+        connect(&transcription,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error){
+            if (error == QProcess::FailedToStart) endTranscription(false);
+        });
+        connect(phone.record,&QPushButton::clicked,this,&LoginWindow::toggleRecording);
         connect(phone.logout, &QPushButton::clicked, this, &LoginWindow::submit);
         for (auto* button : {&dial, &accept, &mute, &stop})
             connect(button, &QPushButton::clicked, this, [this,button]{ phoneAction(button); });

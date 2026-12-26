@@ -1,5 +1,6 @@
 #pragma once
 #include "database/DatabaseManager.h"
+#include "Recordings.h"
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QUuid>
@@ -11,6 +12,12 @@ class CallHistory {
     QElapsedTimer connected;
 public:
     QString lastError;
+    QString recordingRoot() const { return lablink::recordingRoot(account); }
+    QString nextSegment() const {
+        const auto root = recordingRoot();
+        if (root.isEmpty() || current.callId.isEmpty()) return {};
+        return root + "/" + segmentName(current.callId);
+    }
     void setAccount(const AccountKey& key) {
         account = key;
         current = {};
