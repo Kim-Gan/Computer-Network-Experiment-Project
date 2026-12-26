@@ -17,6 +17,7 @@ class CameraState {
 public:
     bool peerOff = false;
     bool unconfirmed() const { return pending && delay >= 4; }
+    void retryNow() { retry = {}; }
     bool confirmed() const { return local && !pending; }
     void publish(bool on) {
         enabled = on;

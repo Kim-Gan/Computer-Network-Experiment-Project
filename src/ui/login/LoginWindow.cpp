@@ -157,7 +157,7 @@ class LoginWindow final : public QWidget {
     void updateVideo(lablink::SipCall& call, const QString& time) {
         call.pollCamera();
         auto* v = phone.video;
-        v->findChild<QLabel*>("modeLabel")->setText(call.cameraState.unconfirmed() ? "摄像头状态未获对方确认" : "视频通话");
+        v->findChild<QLabel*>("modeLabel")->setText((call.cameraChanged || call.cameraError) && call.cameraState.unconfirmed() ? "摄像头状态同步中…" : "视频通话");
         if (!frameClock.isValid() || revision != call.mediaRevision) {
             localView.reset();
             remoteView.reset();

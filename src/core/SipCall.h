@@ -1,6 +1,6 @@
 #pragma once
 #include <pjsua2.hpp>
-#include "CameraState.h"
+#include "CameraRelay.h"
 #include <string>
 #include "CallProgress.h"
 #include "CallRecording.h"
@@ -89,11 +89,20 @@ public:
     }
 #if PJMEDIA_HAS_VIDEO
     CameraState cameraState;
+    CameraRelay cameraRelay;
+    bool cameraChanged = false;
     bool cameraError = false;
     unsigned startedRevision = 0;
+    void receiveCamera(pj::OnInstantMessageParam& msg, bool inDialog) {
+        if (!video || ended || stopping || msg.msgBody.size()>180) return;
+        auto mime = msg.contentType.substr(0,msg.contentType.find_first_of("; "));
+        if (pj_ansi_stricmp(mime.c_str(),"text/plain")) return;
+        auto body = msg.msgBody.substr(0,msg.msgBody.find_last_not_of(" \r\n\t")+1);
+        if (inDialog) cameraState.receive(body);
+        cameraRelay.receive(cameraState,msg.fromUri,body);
+    }
     void onInstantMessage(pj::OnInstantMessageParam& msg) override {
-        if (video && !ended && !stopping && msg.contentType == "text/plain")
-            cameraState.receive(msg.msgBody);
+        receiveCamera(msg,true);
     }
     // Poll outside SIP callbacks. Never auto-reopen a camera after user opt-out.
     void pollCamera() {
@@ -110,6 +119,7 @@ public:
         }
         pj::SendInstantMessageParam msg;
         msg.content = cameraState.next();
+        cameraRelay.poll(msg.content,cameraState.unconfirmed());
         if (msg.content.empty()) return;
         msg.contentType = "text/plain";
         try { sendInstantMessage(msg); }
@@ -119,6 +129,7 @@ public:
         vidSetStream(sending ? PJSUA_CALL_VID_STRM_STOP_TRANSMIT :
                      PJSUA_CALL_VID_STRM_START_TRANSMIT, pj::CallVidSetStreamParam());
         sending = !sending;
+        cameraChanged = true;
         cameraError = false;
         cameraState.publish(sending);
     }

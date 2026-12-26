@@ -9,6 +9,43 @@
 
 #if PJMEDIA_HAS_VIDEO
 namespace {
+struct RelayAccount final : pj::Account {
+    lablink::CameraRelay relay;
+    lablink::CameraState state;
+    void onInstantMessage(pj::OnInstantMessageParam& msg) override {
+        relay.receive(state,msg.fromUri,msg.msgBody);
+    }
+    void poll() {
+        auto packet = state.next();
+        relay.poll(packet,state.unconfirmed());
+    }
+    ~RelayAccount() override { if (isValid()) shutdown(); }
+};
+
+// Drop all in-dialog packets. Only standalone SIP MESSAGE can reach the peer.
+bool checkRelay(pj::Endpoint& ep,const std::string& host) {
+    RelayAccount a,b;
+    pj::AccountConfig cfg;
+    cfg.idUri = "sip:1001@"+host;
+    a.create(cfg);
+    cfg.idUri = "sip:1002@"+host;
+    b.create(cfg);
+    a.relay.configure(a.getId(),"1002",host);
+    b.relay.configure(b.getId(),"\"Caller\" <sip:1001@"+host+">",host);
+    for (bool on : {false,true}) {
+        a.state.publish(on);
+        QElapsedTimer clock;
+        clock.start();
+        while (!a.state.confirmed() && clock.elapsed()<5000) {
+            a.poll();
+            b.poll();
+            ep.libHandleEvents(10);
+        }
+        if (!a.state.confirmed() || b.state.peerOff==on) return false;
+    }
+    return true;
+}
+
 struct LoopAccount final : pj::Account {
     lablink::BusyReplies busyReplies;
     std::unique_ptr<lablink::SipCall> incoming;
@@ -48,6 +85,7 @@ int main(int argc, char** argv) try {
     auto transport = ep.transportCreate(PJSIP_TRANSPORT_UDP,udp);
     ep.libStart();
     ep.audDevManager().setNullDev();
+    if (!checkRelay(ep,ep.transportGetInfo(transport).localName)) return 37;
     pj::AccountConfig ac;
     ac.idUri = "sip:loop@127.0.0.1";
     ac.mediaConfig.transportConfig.boundAddress = "127.0.0.1";

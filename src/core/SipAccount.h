@@ -16,6 +16,9 @@ public:
     void login(const std::string& server, const std::string& extension,
                const std::string& password) {
         pj::AccountConfig cfg;
+        // PJSUA withdraws the publication automatically on setRegistration(false).
+        cfg.presConfig.publishEnabled = true;
+        cfg.presConfig.publishQueue = true;
 #if PJMEDIA_HAS_VIDEO
         cfg.videoConfig.autoTransmitOutgoing = false;
         cfg.videoConfig.autoShowIncoming = false;
@@ -23,6 +26,7 @@ public:
         cfg.idUri = "sip:" + extension + "@" + server;
         cfg.regConfig.registrarUri = "sip:" + server + ":5060";
         target = cfg.regConfig.registrarUri;
+        serverHost = server;
         cfg.regConfig.retryIntervalSec = 0;
         cfg.sipConfig.authCreds.emplace_back("digest", "*", extension, 0, password);
         state_ = State::Registering;
@@ -59,6 +63,9 @@ public:
         call = std::make_unique<SipCall>(*this);
         call->peer = number;
         call->video = video;
+#if PJMEDIA_HAS_VIDEO
+        if (video) call->cameraRelay.configure(getId(),number,serverHost);
+#endif
         try { call->dial("sip:" + number + "@" + host); }
         catch (...) { call.reset(); throw; }
     }
@@ -73,6 +80,7 @@ public:
             next->peer = info.remoteUri;
 #if PJMEDIA_HAS_VIDEO
             next->video = info.remVideoCount > 0;
+            if (next->video) next->cameraRelay.configure(getId(),next->peer,serverHost);
 #endif
             next->progress.inbound = true;
             next->incoming = true;
@@ -87,13 +95,19 @@ public:
     int status() const { return status_; }
 
 private:
-    std::string target;
+    std::string target, serverHost;
+#if PJMEDIA_HAS_VIDEO
+    void onInstantMessage(pj::OnInstantMessageParam& msg) override {
+        if (call && call->connected) call->receiveCamera(msg,false);
+    }
+#endif
     void onSendRequest(pj::OnSendRequestParam& result) override {
         const auto& e = result.e;
         if (e.type == PJSIP_EVENT_TSX_STATE && e.body.tsxState.type == PJSIP_EVENT_RX_MSG)
             watch.response(reinterpret_cast<std::uintptr_t>(result.userData), ConnectionWatch::Clock::now());
     }
     void onRegState(pj::OnRegStateParam& result) override {
+        const bool announce = state_ == State::Registering || watch.offline();
         code_ = result.code;
         status_ = result.status;
         const auto now = ConnectionWatch::Clock::now();
@@ -107,7 +121,18 @@ private:
             state_ = State::Failed;
         else if (code_ >= 200)
             state_ = result.expiration ? State::Online : State::Offline;
-        if (state_ == State::Online && code_ >= 200 && code_ < 300) watch.online(now);
+        if (state_ == State::Online && code_ >= 200 && code_ < 300) {
+            watch.online(now);
+            if (announce) {
+                pj::PresenceStatus presence{};
+                presence.status = PJSUA_BUDDY_STATUS_ONLINE;
+                presence.activity = PJRPID_ACTIVITY_UNKNOWN;
+                try { setOnlineStatus(presence); }
+                catch (const pj::Error& error) {
+                    PJ_LOG(2, ("SipAccount", "Unable to announce presence: %d", error.status));
+                }
+            }
+        }
     }
     State state_ = State::Offline;
     int code_ = 0;
