@@ -1,10 +1,13 @@
 """Run after building SipAccountTest. No real credentials or FreeSWITCH needed."""
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 exe = Path(__file__).resolve().parents[1] / "build-client-video/Debug/SipAccountTest.exe"
+if len(sys.argv) > 1:
+    exe = Path(sys.argv[1]).resolve()
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
     server.bind(("127.0.0.1", 5060))
     server.settimeout(0.25)
@@ -14,6 +17,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
     child.stdin.close()
     probes = set()
     registered = []
+    online = set()
+    withdrawn = False
     delayed = []
     try:
         while child.poll() is None and time.monotonic()-start < 65:
@@ -25,7 +30,16 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
             h = dict(x.split(": ", 1) for x in lines[1:] if ": " in x)
             status = "200 OK"
             extra = ""
-            if lines[0].startswith("OPTIONS "):
+            if lines[0].startswith("PUBLISH "):
+                drop = False
+                if h.get("Expires") == "0":
+                    withdrawn = True
+                else:
+                    assert "<basic>open</basic>" in data.decode(), lines
+                    online.add(len(registered))
+                    extra = "SIP-ETag: lab\r\nExpires: 300\r\n"
+                print("PUBLISH", len(registered), h.get("Expires"), flush=True)
+            elif lines[0].startswith("OPTIONS "):
                 probes.add(h["Call-ID"])
                 drop = len(probes) > 3 and len(registered) < 2
             elif lines[0].startswith("REGISTER "):
@@ -48,6 +62,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
             while delayed:
                 server.sendto(*delayed.pop())
         assert child.poll() == 0 and len(registered) == 4, registered
+        assert {1, 3} <= online and withdrawn, (online, withdrawn)
         assert registered[1] >= 34 and registered[2]-registered[1] >= 4.9, registered
         print("Recovery and logout OK")
     finally:
