@@ -50,9 +50,12 @@ class LoginWindow final : public QWidget {
 #if PJMEDIA_HAS_VIDEO
         phone.dialVideo->setEnabled(!lost);
 #endif
-        auto badge = phone.findChild<QLabel*>("badge");
-        badge->setText(lost ? "连接中断 · 正在重连" : "SIP 已连接");
-        badge->setStyleSheet(lost ? "background:#ffe3df;color:#a52525;padding:7px;border-radius:8px" : "");
+        phone.syncContactActions();
+        for (auto key : {"badge","contactBadge"}) {
+            auto badge = phone.findChild<QLabel*>(key);
+            badge->setText(lost ? "连接中断 · 正在重连" : "SIP 已连接");
+            badge->setStyleSheet(lost ? "background:#ffe3df;color:#a52525;padding:7px;border-radius:8px" : "");
+        }
 #endif
         if (lost) callStatus.setText("无法联系服务器，正在自动重连…");
         else if (phase == State::Online) callStatus.setText("服务器连接已恢复");
@@ -344,8 +347,7 @@ class LoginWindow final : public QWidget {
         if (call) pollConsent(*call); else dismissRequest();
         if (call && call->progress.inbound && !notified) {
             auto match = QRegularExpression("sips?:([0-9]+)@").match(QString::fromStdString(call->peer));
-            number.setText(match.captured(1));
-            phone.history.begin(number.text(),true,call->video);
+            phone.history.begin(match.captured(1),true,call->video);
         }
         if (call && call->wasConnected) phone.history.answered();
 #endif
@@ -469,7 +471,11 @@ class LoginWindow final : public QWidget {
                 return;
             }
             if (button == &dial || video) {
+#ifdef LABLINK_INTEGRATED
+                auto id = phone.dialTarget();
+#else
                 auto id = number.text().trimmed();
+#endif
                 if (!QRegularExpression("^[0-9]{1,16}$").match(id).hasMatch()
                     || id == extension.text().trimmed()) {
                     callStatus.setText("请输入其他成员的数字分机号");
@@ -511,7 +517,7 @@ class LoginWindow final : public QWidget {
 #ifdef LABLINK_INTEGRATED
             if (!call) phone.history.finish(0,false,false,true);
             if (!call && (button == &dial || button == phone.dialVideo)) {
-                voice.present(number.text().trimmed(),button == phone.dialVideo,false);
+                voice.present(phone.dialTarget(),button == phone.dialVideo,false);
                 voice.showFailure(message,false);
             }
 #endif

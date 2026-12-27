@@ -18,6 +18,8 @@ public:
     QPushButton *logout = nullptr, *answer = nullptr, *mute = nullptr;
     void setIdentity(const QString& extension, const QString& server, int accountId = -1);
     void showDialer();
+    QString dialTarget() const;
+    void syncContactActions();
     QPushButton *record = nullptr;
     bool transcribing = false;
     QPushButton* returnToCall = nullptr;
@@ -34,6 +36,11 @@ public:
     QPushButton *audio, *dialVideo, *cancel;
     QLabel *status;
 private:
+    QWidget *dialPage, *profile, *emptyProfile;
+    QLabel *detailAvatar, *detailName, *detailNumber, *detailGroup, *detailPresence;
+    QPushButton *contactVoice, *contactVideo, *contactLogout = nullptr;
+    QString selectedTarget;
+    void updateProfile();
     HistoryPage* historyPage;
     class QStackedWidget* pages;
     class QToolButton* dialNav;

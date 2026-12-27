@@ -20,3 +20,10 @@ QLabel#badge {background:#fff3da;color:#865108;border-radius:12px;padding:5px 12
 #callBar {background:#142b49}
 #callBar QLabel#status {color:white;font-size:15px;font-weight:600}
 #callBar QPushButton {padding:10px 20px}
+QLabel#detailHeading,QLabel#detailName {font-size:25px;font-weight:600}
+QLabel#detailNumber,QLabel#detailGroup {font-size:17px;font-weight:600}
+QLabel#contactHint {font-size:18px;color:#718399}
+QLabel#contactBadge {background:#fff3da;color:#865108;border-radius:12px;padding:5px 12px;font-size:13px}
+QPushButton#contactVoice {background:#def3ef;color:#086354}
+QPushButton#contactVoice:hover {background:#c7eae4}
+QPushButton#contactVoice:disabled,QPushButton#contactVideo:disabled {background:#e8edf3;color:#8393a6}

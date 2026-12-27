@@ -116,24 +116,19 @@ MainWindow::MainWindow(bool live) {
         displayContact(item);
         filterContacts();
     });
-    if (!live) loadContacts({"mock","1001"});
-    connect(list,&QListWidget::itemClicked,this,[this](QListWidgetItem *item){
-        if (inCall) return;
-        number->setText(item->data(Qt::UserRole).toString());
-    });
     connect(clear,&QPushButton::clicked,this,[this]{number->clear(); number->setFocus();});
     auto refresh = [=](QString target){
         int match = -1;
         for(int i=0;i<list->count();++i)
             if(list->item(i)->data(Qt::UserRole).toString()==target.trimmed()) match=i;
-        list->setCurrentRow(match);
-        filterContacts();
+
         name->setText(match<0 ? "手动拨号" : list->item(match)->data(Name).toString());
         auto pix = match<0 ? portrait("#",QColor("#647995")) : list->item(match)->icon().pixmap(192);
         avatar->setPixmap(pix.scaled(88,88,Qt::KeepAspectRatio,Qt::SmoothTransformation));
-        status->setText("等待拨号");
+        if (!inCall) status->setText("等待拨号");
     };
     connect(number,&QLineEdit::textChanged,this,refresh);
+    connect(number,&QLineEdit::returnPressed,audio,&QPushButton::click);
     refresh("");
     for (auto button : {ui.contactsNav, ui.dialNav, ui.recentNav}) {
         button->setIcon(QIcon(":/icons/" + button->objectName() + ".svg"));
@@ -151,6 +146,81 @@ MainWindow::MainWindow(bool live) {
     ui.rootLayout->addLayout(content,1);
     pages = new QStackedWidget(this);
     pages->addWidget(ui.contactsPage);
+    dialPage = ui.dialPanel;
+    ui.contactsLayout->removeWidget(dialPage);
+    pages->addWidget(dialPage);
+    auto panel = new QVBoxLayout;
+    panel->setContentsMargins(40,30,40,30);
+    ui.contactsLayout->addLayout(panel,1);
+    auto header = new QHBoxLayout;
+    auto title = new QLabel("联系人详情");
+    title->setObjectName("detailHeading");
+    header->addWidget(title);
+    header->addStretch();
+    auto connection = new QLabel(live ? "SIP 已连接" : ui.badge->text());
+    connection->setObjectName("contactBadge");
+    header->addWidget(connection);
+    panel->addLayout(header);
+    emptyProfile = new QWidget;
+    auto empty = new QVBoxLayout(emptyProfile);
+    auto icon = new QLabel;
+    icon->setPixmap(QIcon(":/icons/contactsNav.svg").pixmap(48,48));
+    icon->setFixedSize(88,88);
+    icon->setAlignment(Qt::AlignCenter);
+    icon->setStyleSheet("background:#c5d2e2;border-radius:44px");
+    auto hint = new QLabel("请选择一位联系人");
+    hint->setObjectName("contactHint");
+    empty->addStretch();
+    empty->addWidget(icon,0,Qt::AlignCenter);
+    empty->addSpacing(12);
+    empty->addWidget(hint,0,Qt::AlignCenter);
+    empty->addStretch();
+    panel->addWidget(emptyProfile,1);
+    profile = new QWidget;
+    auto info = new QVBoxLayout(profile);
+    info->setContentsMargins(0,0,0,0);
+    info->setSpacing(12);
+    info->addStretch();
+    detailAvatar = new QLabel;
+    detailName = new QLabel;
+    detailName->setObjectName("detailName");
+    detailPresence = new QLabel;
+    detailPresence->setObjectName("detailPresence");
+    for (auto label : {detailAvatar,detailName,detailPresence})
+        info->addWidget(label,0,Qt::AlignCenter);
+    auto fields = new QGridLayout;
+    fields->setContentsMargins(0,16,0,16);
+    fields->setHorizontalSpacing(24);
+    fields->setColumnStretch(0,1);
+    fields->setColumnStretch(3,1);
+    detailNumber = new QLabel;
+    detailNumber->setObjectName("detailNumber");
+    detailNumber->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    detailGroup = new QLabel;
+    detailGroup->setObjectName("detailGroup");
+    fields->addWidget(new QLabel("分机号码"),0,1);
+    fields->addWidget(detailNumber,0,2);
+    fields->addWidget(new QLabel("所属课题组"),1,1);
+    fields->addWidget(detailGroup,1,2);
+    info->addLayout(fields);
+    auto actions = new QHBoxLayout;
+    contactVoice = new QPushButton("语音呼叫");
+    contactVoice->setObjectName("contactVoice");
+    contactVideo = new QPushButton("视频呼叫");
+    contactVideo->setObjectName("contactVideo");
+    for (auto button : {contactVoice,contactVideo}) {
+        actions->addWidget(button,1);
+        connect(button,&QPushButton::clicked,this,[this,button]{
+            if (inCall || !profile->isVisible()) return;
+            QScopedValueRollback<QString> target(selectedTarget,detailNumber->text());
+            (button==contactVoice ? audio : dialVideo)->click();
+        });
+    }
+    info->addLayout(actions);
+    info->addStretch();
+    panel->addWidget(profile,1);
+    if (!live) loadContacts({"mock","1001"});
+    else updateProfile();
     content->addWidget(pages,1);
     dialNav = ui.dialNav;
     dialLayout = ui.dialLayout;
@@ -170,15 +240,9 @@ MainWindow::MainWindow(bool live) {
     contacts->setChecked(true);
     connect(contacts,&QToolButton::clicked,this,[=]{
         pages->setCurrentIndex(0);
-        group->setCurrentIndex(0);
-        favorites->setChecked(false);
-        search->clear();
         search->setFocus();
     });
-    connect(ui.dialNav,&QToolButton::clicked,this,[this]{
-        showDialer();
-        if (!inCall) number->clear();
-    });
+    connect(ui.dialNav,&QToolButton::clicked,this,&MainWindow::showDialer);
     historyPage = new HistoryPage(this);
     settings = new DevicePage(this);
     auto devices = new QToolButton(ui.navigation);
@@ -218,13 +282,16 @@ MainWindow::MainWindow(bool live) {
         ui.badge->setText("SIP 已连接");
         logout = new QPushButton("退出登录");
         ui.footer->addWidget(logout);
+        contactLogout = new QPushButton("退出登录");
+        panel->addWidget(contactLogout,0,Qt::AlignRight);
+        connect(contactLogout,&QPushButton::clicked,logout,&QPushButton::click);
         answer = new QPushButton("接听");
         mute = new QPushButton("静音");
         bar->insertWidget(0,answer);
         bar->insertWidget(1,mute);
         answer->hide();
         mute->hide();
-        connect(number,&QLineEdit::returnPressed,audio,&QPushButton::click);
+
         return;
     }
     history.setAccount({"mock","1001"});
@@ -237,7 +304,7 @@ MainWindow::MainWindow(bool live) {
     });
     video = new VideoWindow(this);
     auto dial = [this](bool camera){
-        auto target = number->text().trimmed();
+        auto target = dialTarget();
         if (!QRegularExpression("^[0-9]{1,12}$").match(target).hasMatch()) {
             status->setText("请输入 1 至 12 位数字分机号");
             return;
@@ -257,9 +324,11 @@ MainWindow::MainWindow(bool live) {
         result->setEnabled(idle);
         audio->setEnabled(idle);
         dialVideo->setEnabled(idle);
+        syncContactActions();
         cancel->setVisible(!idle);
         cancel->setText(connected ? "挂断" : "取消呼叫");
-        status->setText(call.number + "  ·  " + text);
+        auto peerName = contactNameFor(call.number);
+        status->setText((peerName.isEmpty() ? call.number : peerName+" "+call.number) + "  ·  " + text);
         if (connected && call.video) video->start(call.number);
         if (idle) video->hide();
     });
@@ -324,6 +393,7 @@ void MainWindow::filterContacts() {
         matches ? QString("实验室成员  ·  %1").arg(matches) : "未找到匹配成员");
     auto star = findChild<QPushButton*>("favoriteButton");
     auto item = list->currentItem();
+    updateProfile();
     bool valid = item && !item->isHidden() && favoritesAvailable;
     star->setEnabled(valid);
     star->setText(valid && item->data(Favorite).toBool() ? "★ 取消收藏" : "☆ 收藏联系人");
@@ -343,6 +413,7 @@ void MainWindow::setPresence(const QString& peer,Presence state) {
         if (item->data(Number).toString()!=peer) continue;
         item->setData(Availability,int(state));
         item->setToolTip(item->data(Name).toString()+" · "+peer+" · "+badge(state).label);
+        if (item==list->currentItem()) updateProfile();
         return;
     }
 }
@@ -356,8 +427,35 @@ QString MainWindow::contactNameFor(const QString& peer) const {
     return {};
 }
 
+QString MainWindow::dialTarget() const {
+    return selectedTarget.isEmpty() ? number->text().trimmed() : selectedTarget;
+}
+
+void MainWindow::syncContactActions() {
+    contactVoice->setEnabled(!inCall && audio->isEnabled());
+    contactVideo->setEnabled(!inCall && dialVideo->isEnabled());
+}
+
+void MainWindow::updateProfile() {
+    auto item = findChild<QListWidget*>("members")->currentItem();
+    bool show = item && !item->isHidden();
+    emptyProfile->setVisible(!show);
+    findChild<QLabel*>("detailHeading")->setVisible(show);
+    if (!show) { profile->hide(); return; }
+    detailAvatar->setPixmap(item->icon().pixmap(88,88));
+    detailName->setText(item->data(Name).toString());
+    detailNumber->setText(item->data(Number).toString());
+    detailGroup->setText(item->data(Group).toString());
+    auto state = badge(static_cast<Presence>(item->data(Availability).toInt()));
+    detailPresence->setText("●  "+state.label);
+    detailPresence->setStyleSheet("color:"+state.color.name());
+    profile->show();
+    profile->layout()->activate();
+    syncContactActions();
+}
+
 void MainWindow::showDialer() {
-    pages->setCurrentIndex(0);
+    pages->setCurrentWidget(dialPage);
     dialNav->setChecked(true);
     if (!inCall) number->setFocus();
 }
@@ -379,6 +477,8 @@ void MainWindow::setIdentity(const QString& extension, const QString& server, in
 void MainWindow::setBusy(bool busy) {
     if (busy==inCall) return;
     inCall = busy;
+    syncContactActions();
+    if (contactLogout) contactLogout->setEnabled(!busy);
     settings->setBusy(busy);
     historyPage->setBusy(busy);
     findChild<QPushButton*>("clearButton")->setEnabled(!busy);
