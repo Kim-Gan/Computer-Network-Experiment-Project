@@ -59,6 +59,24 @@ class Accounts(unittest.TestCase):
         with self.assertRaises(a.Invalid):
             a.process(dict(req,number='1007',old=a.DEFAULT),'B')
 
+    def test_profile(self):
+        photo=a.base64.b64encode(bytes([127])*64*64*3).decode()
+        req=dict(op='profile',number='1001',name='小林',group=a.GROUPS[1],avatar=photo,old='wrong')
+        with self.assertRaises(a.Invalid):
+            a.process(req,'A')
+        req['old']='Individual123'
+        with self.assertRaises(a.Invalid):
+            a.process(dict(req,avatar='AAAA'),'A')
+        reply=a.process(req,'A')
+        self.assertEqual(reply['members'][0]['avatar'],photo)
+        self.assertEqual(a.read('1001')[3].get('value'),'Individual123')
+        a.process(dict(req,name='小王',avatar=''),'A')
+        self.assertEqual(a.members()[0]['name'],'小王')
+        self.assertFalse(a.members()[0]['avatar'])
+        self.assertFalse(list(a.STATE.glob('*.rgb')))
+        with self.assertRaises(a.Invalid):
+            a.process(dict(self.req,name='小王',group=a.GROUPS[1]),'B')
+
     def test_rollback(self):
         before=a.read('1009')[1]
         with patch.object(a,'reload_xml',side_effect=[RuntimeError(),None]):

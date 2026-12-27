@@ -25,7 +25,10 @@ private:
     QString peerLabel;
     void exportText(bool summary);
     bool mixing = false;
-    QPushButton* saveAudio;
+    QPushButton *saveAudio, *manage;
+    class QAction* deleteText;
+    void deleteSegment(bool audio);
+    void updateStorage();
     bool complete = false;
     QPushButton* generate;
     QProcess* worker = nullptr;
