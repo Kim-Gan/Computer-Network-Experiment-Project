@@ -1,6 +1,7 @@
 #include "SipEngine.h"
 #include "../call/CallMessage.h"
 #ifdef LABLINK_INTEGRATED
+#include "AccountDialog.h"
 #include "ui/main/MainWindow.h"
 #include "ui/history/CallDetails.h"
 #include <QDir>
@@ -698,6 +699,26 @@ public:
         layout->addWidget(&action);
         layout->addWidget(&status);
 #ifdef LABLINK_INTEGRATED
+        auto links=new QHBoxLayout;
+        layout->addLayout(links);
+        auto link=[&](QString title,QString op){
+            auto button=new QPushButton(title);
+            button->setStyleSheet("QPushButton{background:transparent;color:#1959bf;padding:4px;font-size:14px;}");
+            links->addWidget(button);
+            connect(button,&QPushButton::clicked,this,[this,title,op]{
+                if (phase!=State::Offline) return;
+                auto id=lablink::accountDialog(this,server.text().trimmed(),extension.text().trimmed(),op,title);
+                if (!id.isEmpty()) {
+                    extension.setText(id);
+                    password.clear();
+                    password.setFocus();
+                    showState(State::Offline,"分机 "+id+" · 请输入新密码登录");
+                }
+            });
+        };
+        link("注册账号","register");
+        link("修改密码","change");
+        link("同步成员","members");
         phone.installEventFilter(this);
         connect(voice.primary(), &QPushButton::clicked, this, [this] {
             if (phase != State::Online) return;
