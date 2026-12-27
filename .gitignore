@@ -24,3 +24,4 @@ CMakeUserPresets.json
 *.p12
 *.pfx
 *privkey.pem
+/scripts/__pycache__/summarize.cpython-312.pyc

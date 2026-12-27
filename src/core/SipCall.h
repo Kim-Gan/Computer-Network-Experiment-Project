@@ -1,5 +1,6 @@
 #pragma once
 #include <pjsua2.hpp>
+#include "RecordingConsent.h"
 #include "CameraRelay.h"
 #include <string>
 #include "CallProgress.h"
@@ -30,11 +31,14 @@ public:
     int remoteSlot = -1, encoderSlot = -1;
     unsigned mediaRevision = 0;
 
+    RecordingConsent consent;
+    std::vector<std::pair<std::string,std::string>> controlMessages;
     CallRecording recording;
     bool recordingInterrupted = false;
     int recordedSlot = -1;
     bool startRecording(const std::string& directory) {
-        if (!connected || ended || stopping || audioError || recording.active()) return false;
+        if (consent.phase!=RecordingConsent::Recording || consent.expired(RecordingConsent::Clock::now()) ||
+            !connected || ended || stopping || audioError || recording.active()) return false;
         auto audio = getAudioMedia(-1);
         auto& mic = pj::Endpoint::instance().audDevManager().getCaptureDevMedia();
         recording.start(mic,audio,muted,directory);
@@ -158,6 +162,7 @@ public:
         try {
             auto info = getInfo();
             code = info.lastStatusCode;
+            if (code == 180) progress.rang = true;
             connected = info.state == PJSIP_INV_STATE_CONFIRMED;
             if (connected) progress.confirm();
             if (connected) wasConnected = true;

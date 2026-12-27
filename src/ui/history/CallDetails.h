@@ -6,26 +6,25 @@ class QProcess;
 
 class QComboBox;
 class QPushButton;
-class QPlainTextEdit;
+class QTextBrowser;
+class TranscriptView;
 class QSlider;
 class QLabel;
 
 class CallDetails final : public QDialog {
 public:
-    CallDetails(MainWindow*, const QString& name, const QString& info, const QStringList& paths);
+    CallDetails(MainWindow*, const QString& name, const QString& info, const QStringList& paths, const QString& peer);
     static void closeAll(MainWindow*);
     static bool refreshOpen(MainWindow*, const QString& folder);
     void done(int result) override;
 private:
     MainWindow* phone;
     QComboBox *segments;
-    QPlainTextEdit *transcript, *notes;
+    TranscriptView* transcript;
+    QTextBrowser* notes;
+    QString peerLabel;
+    void exportText(bool summary);
     bool mixing = false;
-    QPushButton* mode = nullptr;
-    class QSslSocket* connection = nullptr;
-    QByteArray remoteJob;
-    void pairAI();
-    void remoteAI(bool summary);
     QPushButton* saveAudio;
     bool complete = false;
     QPushButton* generate;
@@ -39,6 +38,7 @@ private:
     void loadSegment();
     void refreshText();
     void syncControls();
+    void syncHighlight();
     void seek(int ms);
     bool playing() const;
 };

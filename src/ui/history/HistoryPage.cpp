@@ -102,7 +102,8 @@ void HistoryPage::display(bool reset) {
         const QStringList values{
             names.value(record.peer).isEmpty() ? record.peer : names.value(record.peer)+"  "+record.peer,
             record.direction=="incoming" ? "来电" : "去电",video ? "视频" : "语音",
-            results.value(record.result,record.result),
+            record.result=="missed" && record.direction=="outgoing" ? QString("无人接听") :
+                results.value(record.result,record.result),
             QDateTime::fromMSecsSinceEpoch(record.startedUtcMs).toString("yyyy-MM-dd HH:mm:ss"),
             record.result=="answered" ? QString("%1:%2").arg(seconds/60,2,10,QChar('0')).arg(seconds%60,2,10,QChar('0')) : "—"};
         for (int col=0;col<values.size();++col) {
@@ -136,7 +137,7 @@ void HistoryPage::applyFilter() {
     for (int i=0;i<table->rowCount();++i) {
         const bool incoming = table->item(i,1)->data(Qt::UserRole)=="incoming";
         const bool match = table->item(i,0)->text().contains(query,Qt::CaseInsensitive)
-            && (mode==0 || (mode==1 && table->item(i,3)->data(Qt::UserRole)=="missed")
+            && (mode==0 || (mode==1 && incoming && table->item(i,3)->data(Qt::UserRole)=="missed")
                 || (mode==2 && incoming) || (mode==3 && !incoming));
         table->setRowHidden(i,!match);
         if (match) ++count;
@@ -164,6 +165,7 @@ void HistoryPage::showDetails() {
     for (int col=1;col<table->columnCount();++col) info << table->item(row,col)->text();
     CallDetails::closeAll(phone);
     auto view = new CallDetails(phone,item->text(),info.join("   ·   "),
-        lablink::segments(phone->history.recordingRoot(),item->data(Qt::UserRole+2).toString()));
+        lablink::segments(phone->history.recordingRoot(),item->data(Qt::UserRole+2).toString()),
+        item->data(Qt::UserRole).toString());
     view->show();
 }

@@ -4,6 +4,8 @@
 #include "ui/main/MainWindow.h"
 #include "ui/history/CallDetails.h"
 #include <QDir>
+#include <QPointer>
+#include <utility>
 #include <QProcess>
 #include <QDialog>
 #include <QFile>
@@ -97,28 +99,140 @@ class LoginWindow final : public QWidget {
     QString recordingRoot() const {
         return phone.history.recordingRoot();
     }
+    using Consent = lablink::RecordingConsent;
+    QPointer<QMessageBox> requestBox;
+    void dismissRequest() {
+        if (auto *box=requestBox.data()) {
+            requestBox.clear();
+            box->close();
+        }
+    }
+    QString recordingPeer(const lablink::SipCall& call) const {
+        const auto peer=QString::fromStdString(call.peer);
+        if (!call.progress.inbound) return peer;
+        return QRegularExpression("(?:^|<)sips?:([0-9]+)@").match(peer).captured(1);
+    }
+    bool signalRecording(lablink::SipCall& call, const QString& verb) {
+        const auto number=recordingPeer(call);
+        if (offline || !QRegularExpression("^[0-9]+$").match(number).hasMatch()) return false;
+        try {
+            pj::BuddyConfig cfg;
+            cfg.uri=("sip:"+number+"@"+server.text().trimmed()).toStdString();
+            cfg.subscribe=false;
+            pj::Buddy peer;
+            peer.create(*engine.account(),cfg);
+            pj::SendInstantMessageParam msg;
+            msg.contentType="text/plain";
+            msg.content="LabLinkRec/1 "+verb.toStdString()+" "+call.consent.id;
+            peer.sendInstantMessage(msg);
+            return true;
+        } catch (const pj::Error&) { return false; }
+    }
+    void endConsent(lablink::SipCall& call, QString notice={}, QString verb="stop") {
+        call.recording.stop();
+        if (!verb.isEmpty() && !call.consent.id.empty() && !call.ended)
+            signalRecording(call,verb);
+        call.consent.clear();
+        dismissRequest();
+        if (!notice.isEmpty()) {
+            auto* box=new QMessageBox(QMessageBox::Information,"通话录音",notice,QMessageBox::Ok,&phone);
+            box->setAttribute(Qt::WA_DeleteOnClose);
+            box->show();
+            QTimer::singleShot(3500,box,&QWidget::close);
+        }
+    }
     void toggleRecording() {
-        auto* account = engine.account();
+        auto* account=engine.account();
         if (!account || !account->call) return;
-        auto& call = *account->call;
-        if (call.recording.active()) {
-            call.recording.stop();
-            refreshPhone();
+        auto& call=*account->call;
+        auto& c=call.consent;
+        if (c.phase!=Consent::Idle) {
+            endConsent(call,{},c.phase==Consent::Prompt ? "deny" : "stop");
             return;
         }
-        if (!call.connected || call.stopping || offline) return;
-        const auto dir = phone.history.nextSegment();
-        if (!dir.isEmpty() && !QDir(dir).exists() && QDir().mkpath(dir)) {
-            try {
-                if (call.startRecording(dir.toLocal8Bit().toStdString())) {
-                    recordingDir = dir;
-                    refreshPhone();
-                    return;
-                }
-            } catch (const pj::Error&) {}
-        }
-        QMessageBox::warning(&phone,"未能开始录音","请检查音频设备和保存目录权限。\n"+dir);
+        if (!call.connected || call.ended || call.stopping || offline || call.audioError) return;
+        if (c.begin(QUuid::createUuid().toString(QUuid::Id128).toStdString(),true,Consent::Clock::now())
+            && !signalRecording(call,"ask"))
+            endConsent(call,"录音申请发送失败，未开始录音。",{});
     }
+    void askConsent(lablink::SipCall& call) {
+        auto* box=new QMessageBox(QMessageBox::Question,"通话录音申请",
+            "分机 "+recordingPeer(call)+" 申请在对方电脑上录制双方声音（不录视频画面），可能用于转写和生成纪要。"
+            "\n15 秒内未同意将取消申请。可在底部通话栏撤销授权。",
+            QMessageBox::Yes|QMessageBox::No,&phone);
+        requestBox=box;
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->button(QMessageBox::Yes)->setText("同意录音");
+        box->button(QMessageBox::No)->setText("拒绝");
+        box->setDefaultButton(QMessageBox::No);
+        connect(box,&QDialog::finished,this,[this,box,id=call.consent.id](int result){
+            if (requestBox!=box) return;
+            requestBox.clear();
+            auto* acc=engine.account();
+            if (!acc || !acc->call) return;
+            auto& current=*acc->call;
+            auto& c=current.consent;
+            if (c.id!=id || c.phase!=Consent::Prompt) return;
+            if (result!=QMessageBox::Yes || offline || !current.connected || current.stopping ||
+                current.ended || !c.accept(Consent::Clock::now()))
+                endConsent(current,{},"deny");
+            else if (!signalRecording(current,"allow"))
+                endConsent(current,"授权发送失败。",{});
+        });
+        box->show();
+        box->raise();
+        box->activateWindow();
+    }
+    void pollConsent(lablink::SipCall& call) {
+        auto& c=call.consent;
+        const auto now=Consent::Clock::now();
+        auto messages=std::exchange(call.controlMessages,{});
+        if (offline || call.ended || call.stopping || !call.connected || call.audioError) {
+            if (c.phase!=Consent::Idle) endConsent(call);
+            return;
+        }
+        if (c.expired(now)) {
+            const bool asking=c.phase==Consent::Asking;
+            endConsent(call,asking ? "对方未在 15 秒内同意，未开始录音。" : "录音授权已超时失效。");
+        }
+        const auto expected="sip:"+recordingPeer(call)+"@"+server.text().trimmed();
+        for (const auto& message:messages) {
+            const auto from=QString::fromStdString(message.first).trimmed();
+            const auto uri=from.contains('<') ? from.section('<',-1).section('>',0,0) : from;
+            const auto address=uri.section(';',0,0);
+            if (address!=expected && address!=expected+":5060") continue;
+            const auto parts=QString::fromStdString(message.second).trimmed().split(' ');
+            if (parts.size()!=3 || parts[0]!="LabLinkRec/1") continue;
+            const auto verb=parts[1].toStdString(), id=parts[2].toStdString();
+            if (verb=="ask") {
+                if (c.begin(id,false,now)) askConsent(call);
+                continue;
+            }
+            if (id!=c.id || c.phase==Consent::Idle) continue;
+            if (verb=="stop" || (verb=="deny" && c.phase==Consent::Asking)) {
+                endConsent(call,verb=="deny" ? "对方拒绝了录音申请。" : "对方已结束录音授权。",{});
+                continue;
+            }
+            if (c.receive(verb,id,now) && verb=="allow") {
+                const auto dir=phone.history.nextSegment();
+                try {
+                    if (!dir.isEmpty() && !QDir(dir).exists() && QDir().mkpath(dir) &&
+                        call.startRecording(dir.toLocal8Bit().toStdString())) {
+                        recordingDir=dir;
+                        continue;
+                    }
+                } catch (const pj::Error&) {}
+                endConsent(call,"无法录音，请检查音频设备和保存目录权限。");
+            }
+        }
+        if (c.phase==Consent::Recording && !call.recording.active()) endConsent(call);
+        if ((c.phase==Consent::Recording || c.phase==Consent::Remote) && now>=c.pulse) {
+            c.pulse=now+std::chrono::seconds(3);
+            if (!signalRecording(call,c.phase==Consent::Recording ? "active" : "renew"))
+                endConsent(call,"录音授权通信中断。",{});
+        }
+    }
+
     VoiceCallWindow voice{&phone};
     lablink::PresenceMonitor presence;
     QElapsedTimer presenceClock;
@@ -227,6 +341,7 @@ class LoginWindow final : public QWidget {
             }
         }
 #ifdef LABLINK_INTEGRATED
+        if (call) pollConsent(*call); else dismissRequest();
         if (call && call->progress.inbound && !notified) {
             auto match = QRegularExpression("sips?:([0-9]+)@").match(QString::fromStdString(call->peer));
             number.setText(match.captured(1));
@@ -245,7 +360,8 @@ class LoginWindow final : public QWidget {
             using End = lablink::CallProgress::LocalEnd;
             // A local timeout can receive 487, just like a manual cancellation.
             phone.history.finish(progress.local == End::Timeout ? 408 : call->code,
-                                 call->cancelled,call->rejectedLocally,progress.local == End::Network);
+                                 call->cancelled,call->rejectedLocally,progress.local == End::Network,
+                                 progress.unanswered(call->code));
             if (!progress.inbound && !progress.established &&
                 progress.local != lablink::CallProgress::LocalEnd::Cancel && !closing) {
                 if (!notified) voice.present(QString::fromStdString(call->peer),call->video,false);
@@ -262,8 +378,12 @@ class LoginWindow final : public QWidget {
         const bool recording = call && call->recording.active();
         phone.record->setEnabled(recording || (call && call->connected && !call->stopping &&
                                               !offline && !call->audioError));
-        phone.record->setText(recording ? "● 停止录音" : "开始录音");
-        phone.record->setToolTip(recording ? "正在录制双方声音" : "请先征得对方同意，双方声音将分轨保存在本机");
+        const auto consent=call ? call->consent.phase : Consent::Idle;
+        phone.record->setText(recording ? "● 停止录音" :
+            consent==Consent::Asking ? "取消申请" :
+            consent==Consent::Prompt ? "拒绝录音" :
+            consent==Consent::Granted || consent==Consent::Remote ? "撤销授权" : "开始录音");
+        phone.record->setToolTip(consent==Consent::Idle ? "对方同意后开始录制双方声音" : phone.record->text());
         if (call && !notified) {
             notified = true;
             QString peer = QString::fromStdString(call->peer);
@@ -309,6 +429,11 @@ class LoginWindow final : public QWidget {
         }
         if (offline) text = "连接中断 · 正在重连";
         if (call->recording.active()) text += " · 录音中";
+#ifdef LABLINK_INTEGRATED
+        else if (consent==Consent::Asking) text += " · 等待录音授权";
+        else if (consent==Consent::Remote) text += " · 对方录音中";
+        else if (consent==Consent::Granted) text += " · 已允许对方录音";
+#endif
         else if (call->recordingInterrupted) text += " · 录音已中断";
         if (call->stopping) text = "正在结束";
 #ifdef LABLINK_INTEGRATED
@@ -398,7 +523,6 @@ class LoginWindow final : public QWidget {
 #ifdef LABLINK_INTEGRATED
         if (state != State::Online) {
             CallDetails::closeAll(&phone);
-            phone.setProperty("lanCode",QVariant());
             transcriptPath.clear();
             if (transcription.state() != QProcess::NotRunning) transcription.kill();
             voice.hide();

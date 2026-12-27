@@ -1,6 +1,6 @@
-#include "LanAI.h"
 #include "MixWav.h"
 #include "CallDetails.h"
+#include "TranscriptView.h"
 #include "ui/main/MainWindow.h"
 #include <QtWidgets>
 #include <QMediaPlayer>
@@ -28,19 +28,15 @@ bool CallDetails::refreshOpen(MainWindow* phone, const QString& folder) {
 
 void CallDetails::done(int result) {
     if (worker && worker->state()!=QProcess::NotRunning) worker->kill();
-    if (connection) {
-        connection->disconnect(connection);
-        connection->abort();
-        connection->deleteLater();
-        connection=nullptr;
-    }
     setObjectName({});
     if (player) player->stop();
     QDialog::done(result);
 }
 
 CallDetails::CallDetails(MainWindow* owner, const QString& name, const QString& info,
-                         const QStringList& paths) : QDialog(owner), phone(owner) {
+                         const QStringList& paths, const QString& peer) : QDialog(owner), phone(owner) {
+    peerLabel = phone->contactNameFor(peer);
+    if (peerLabel.isEmpty()) peerLabel = peer.isEmpty() ? "对方" : "分机 " + peer;
     setObjectName("callDetailsView");
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle("LabLink · 通话详情");
@@ -84,9 +80,6 @@ CallDetails::CallDetails(MainWindow* owner, const QString& name, const QString& 
     }
     auto top = new QHBoxLayout;
     top->addWidget(segments,1);
-    mode=new QPushButton;
-    top->addWidget(mode);
-    connect(mode,&QPushButton::clicked,this,&CallDetails::pairAI);
     saveAudio = new QPushButton("导出录音");
     top->addWidget(saveAudio);
     auto controls = new QHBoxLayout;
@@ -120,24 +113,55 @@ CallDetails::CallDetails(MainWindow* owner, const QString& name, const QString& 
     top->addWidget(generate);
     layout->addLayout(top);
     auto split = new QSplitter(this);
-    auto panel = [split](QString label,QString id){
+    auto panel = [this,split](QTextBrowser* body,QString label,QString id,bool summary){
         auto box = new QFrame;
         box->setStyleSheet("QFrame{background:white;border-radius:10px}");
         auto col = new QVBoxLayout(box);
         col->setContentsMargins(16,16,16,16);
         auto header = new QLabel(label);
         header->setStyleSheet("color:#194994;font-weight:600;font-size:17px");
-        col->addWidget(header);
-        auto body = new QPlainTextEdit;
+        auto row = new QHBoxLayout;
+        row->addWidget(header,1);
+        col->addLayout(row);
+        body->setOpenLinks(false);
+        body->setOpenExternalLinks(false);
+        auto action = [row,body](QString text,QString key){
+            auto button = new QPushButton(text);
+            button->setObjectName(key);
+            button->setStyleSheet("padding:4px 9px;font-size:13px");
+            row->addWidget(button);
+            button->setEnabled(false);
+            connect(body,&QTextEdit::textChanged,button,[button,body]{
+                button->setEnabled(!body->document()->isEmpty());
+            });
+            return button;
+        };
+        if (!summary) {
+            auto copy = action("复制","copyTranscript");
+            connect(copy,&QPushButton::clicked,body,[body]{
+                QApplication::clipboard()->setText(body->toPlainText());
+            });
+        }
+        auto save = action("导出 TXT",summary ? "exportNotes" : "exportTranscript");
+        connect(save,&QPushButton::clicked,this,[this,summary]{ exportText(summary); });
         body->setObjectName(id);
         body->setReadOnly(true);
         body->setStyleSheet("background:white;color:#253951;border:none;font-size:15px;padding:5px;selection-background-color:#c9dcff");
         col->addWidget(body,1);
         split->addWidget(box);
-        return body;
     };
-    notes = panel("智能纪要与待办","meetingNotes");
-    transcript = panel("文字记录","segmentText");
+    notes = new QTextBrowser;
+    transcript = new TranscriptView;
+    panel(notes,"智能纪要与待办","meetingNotes",true);
+    panel(transcript,"文字记录","segmentText",false);
+    transcript->setToolTip("点击发言或时间跳转到对应录音位置");
+    connect(transcript,&QTextBrowser::anchorClicked,this,[this](const QUrl& url){
+        bool ok=false;
+        const int ms=url.path().toInt(&ok);
+        if (url.scheme()!="seek" || !ok || ms<0 || !player->isSeekable() || player->duration()<=0) return;
+        seek(ms);
+        syncControls();
+    });
     split->setSizes({350,600});
     split->setChildrenCollapsible(false);
     layout->addWidget(split,1);
@@ -166,6 +190,9 @@ CallDetails::CallDetails(MainWindow* owner, const QString& name, const QString& 
     notice->setTextFormat(Qt::PlainText);
     player = new QMediaPlayer(this);
     player->setAudioOutput(new QAudioOutput(player));
+    connect(player,&QMediaPlayer::positionChanged,this,&CallDetails::syncHighlight);
+    connect(player,&QMediaPlayer::playbackStateChanged,this,&CallDetails::syncHighlight);
+    connect(player,&QMediaPlayer::mediaStatusChanged,this,&CallDetails::syncHighlight);
     connect(player,&QMediaPlayer::errorOccurred,this,[this]{
         notice->setText("录音无法播放，请检查文件和音频设备。");
         notice->show();
@@ -191,7 +218,6 @@ CallDetails::CallDetails(MainWindow* owner, const QString& name, const QString& 
         if (!ok || !output.commit()) QMessageBox::warning(this,"导出失败","请检查目标路径及剩余空间。");
     });
     connect(convert,&QPushButton::clicked,this,[this]{
-        if (!phone->property("lanCode").toString().isEmpty()) return remoteAI(false);
         if (phone->transcribeFolder) phone->transcribeFolder(segments->currentData().toString());
     });
     connect(play,&QPushButton::clicked,this,[this]{
@@ -221,6 +247,13 @@ void CallDetails::seek(int ms) {
     player->setPosition(qBound(qint64(0),qint64(ms),player->duration()));
 }
 
+void CallDetails::syncHighlight() {
+    const bool stopped = player->playbackState()==QMediaPlayer::StoppedState ||
+                         player->mediaStatus()==QMediaPlayer::EndOfMedia ||
+                         player->mediaStatus()==QMediaPlayer::InvalidMedia;
+    transcript->highlightAt(stopped ? -1 : player->position());
+}
+
 void CallDetails::syncControls() {
     auto master = player;
     position->setRange(0,int(master->duration()));
@@ -229,26 +262,92 @@ void CallDetails::syncControls() {
     play->setText(playing() ? "暂停" : "播放");
     time->setText(clockText(position->value())+" / "+clockText(master->duration()));
     const bool running = worker->state()!=QProcess::NotRunning;
-    lanai::Endpoint ep;
-    bool remote=ep.parse(phone->property("lanCode").toString());
-    mode->setText(remote ? "局域网 · "+ep.ip : "连接局域网 AI");
-    mode->setToolTip(remote ? "点击切回本机" : "当前由本机处理");
-    mode->setEnabled(!running && !connection && !phone->transcribing && !mixing);
-    segments->setEnabled(!running && !mixing && !connection && !phone->transcribing);
-    generate->setEnabled(!connection && !mixing && !running && !transcript->document()->isEmpty() &&
+    segments->setEnabled(!running && !mixing && !phone->transcribing);
+    generate->setEnabled(!mixing && !running && !transcript->document()->isEmpty() &&
                          !phone->transcribing);
-    generate->setText((running || remoteJob=="summarize") ? "生成中…" : notes->document()->isEmpty() ? "生成纪要与待办" : "重新生成纪要");
-    convert->setEnabled(!connection && !mixing && !running && (remote || phone->transcribeFolder) && !phone->transcribing &&
+    generate->setText(running ? "生成中…" : notes->document()->isEmpty() ? "生成纪要与待办" : "重新生成纪要");
+    convert->setEnabled(!mixing && !running && phone->transcribeFolder && !phone->transcribing &&
                         complete);
-    convert->setText((phone->transcribing || remoteJob=="transcribe") ? "转写中…" :
+    convert->setText(phone->transcribing ? "转写中…" :
                      transcript->document()->isEmpty() ? "开始转写" : "重新转写");
+}
+
+void CallDetails::exportText(bool summary) {
+    const QString text=(summary ? notes : transcript)->toPlainText();
+    if (text.trimmed().isEmpty()) return;
+    const QDir folder(segments->currentData().toString());
+    const QString label=summary ? "纪要与待办" : "转写";
+    const auto suggested=QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
+        .filePath("LabLink-"+folder.dirName().left(19)+"-"+label+".txt");
+    auto path=QFileDialog::getSaveFileName(this,"导出"+label,suggested,"文本文件 (*.txt)");
+    if (path.isEmpty()) return;
+    const QFileInfo target(path);
+    if (target.suffix().compare("txt",Qt::CaseInsensitive)!=0 ||
+        target.fileName().compare("transcript.txt",Qt::CaseInsensitive)==0 ||
+        target.absoluteDir()==folder) {
+        QMessageBox::warning(this,"导出失败","请另存为 .txt 文件，并避开原始转写文件和录音目录。");
+        return;
+    }
+    QSaveFile file(path);
+    const auto bytes=text.toUtf8();
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit())
+        QMessageBox::warning(this,"导出失败","请检查保存路径和磁盘空间。");
 }
 
 void CallDetails::refreshText() {
     QFile file(segments->currentData().toString()+"/transcript.txt");
-    transcript->clear();
+    transcript->resetTranscript();
     transcript->setPlaceholderText("此片段还没有转写。点击“开始转写”识别双方声音。");
-    if (file.open(QIODevice::ReadOnly)) transcript->setPlainText(QString::fromUtf8(file.readAll()));
+    if (file.open(QIODevice::ReadOnly)) {
+        // Keep the original transcript and its summary hash intact. Only format the view.
+        static const QRegularExpression line(R"(^\[(\d{2,5}):([0-5]\d)\.(\d{3})\]\s*(我|对方)：(.+)$)");
+        QFile timing(QFileInfo(file).dir().filePath("speech-spans.json"));
+        if (timing.open(QIODevice::ReadOnly)) {
+            const auto doc=QJsonDocument::fromJson(timing.readAll()).object();
+            const auto hash=QCryptographicHash::hash(file.peek(file.size()),QCryptographicHash::Sha256).toHex();
+            if (doc.value("transcriptHash").toString()==QString::fromLatin1(hash))
+                transcript->setSpans(doc.value("spans").toObject());
+        }
+        QTextCursor cursor(transcript->document());
+        cursor.beginEditBlock();
+        while (!file.atEnd()) {
+            const auto raw=QString::fromUtf8(file.readLine()).trimmed();
+            if (raw.isEmpty()) continue;
+            const auto match=line.match(raw);
+            QTextBlockFormat block;
+            block.setTopMargin(cursor.position() ? 14 : 0);
+            if (cursor.position()) cursor.insertBlock(block);
+            if (!match.hasMatch()) {
+                cursor.insertText(raw,QTextCharFormat());
+                continue;
+            }
+            const qint64 ms=match.captured(1).toLongLong()*60000+
+                            match.captured(2).toInt()*1000+match.captured(3).toInt();
+            const int begin=cursor.position();
+            const bool mine=match.captured(4)=="我";
+            QTextCharFormat link;
+            link.setAnchor(true);
+            link.setAnchorHref("seek:"+QString::number(ms));
+            link.setFontUnderline(false);
+            link.setForeground(QColor(mine ? "#08796b" : "#245de0"));
+            link.setFontWeight(QFont::DemiBold);
+            cursor.insertText(mine ? QString("我") : peerLabel,link);
+            link.setForeground(QColor("#59708c"));
+            link.setFontWeight(QFont::Normal);
+            cursor.insertText("    "+clockText(ms),link);
+            QTextBlockFormat speech;
+            speech.setTopMargin(4);
+            speech.setLineHeight(135,QTextBlockFormat::ProportionalHeight);
+            cursor.insertBlock(speech);
+            link.setForeground(QColor("#253951"));
+            cursor.insertText(match.captured(5),link);
+            transcript->addSpeech(ms,begin,cursor.position(),mine);
+        }
+        cursor.endEditBlock();
+        transcript->moveCursor(QTextCursor::Start);
+        transcript->finishTranscript();
+        syncHighlight();
+    }
     else if (file.exists()) transcript->setPlaceholderText("无法读取转写文件，请检查文件权限。");
     loadNotes();
 
@@ -292,7 +391,6 @@ void CallDetails::loadSegment() {
 }
 
 void CallDetails::startNotes() {
-    if (!phone->property("lanCode").toString().isEmpty()) return remoteAI(true);
     if (worker->state()!=QProcess::NotRunning || transcript->document()->isEmpty()) return;
     const auto launcher = QStandardPaths::findExecutable("py");
     const auto python = launcher.isEmpty() ? QStandardPaths::findExecutable("python") : launcher;
@@ -330,7 +428,9 @@ void CallDetails::loadNotes() {
     if (todos.isEmpty()) text << "未提及明确待办";
     for (auto value : todos) {
         const auto item = value.toObject();
-        const auto owner = item.value("owner").toString(), due = item.value("due").toString();
+        auto owner = item.value("owner").toString();
+        if (owner=="对方") owner=peerLabel;
+        const auto due = item.value("due").toString();
         text << "□ " + item.value("task").toString()
              << "   负责人  " + (owner.isEmpty() ? QString("未指定") : owner)
                 + "    截止时间  " + (due.isEmpty() ? QString("未指定") : due)
@@ -338,90 +438,4 @@ void CallDetails::loadNotes() {
     }
     text << "" << "AI 生成，请核对转写原文。";
     notes->setPlainText(text.join("\n"));
-}
-
-
-void CallDetails::pairAI() {
-    if (!phone->property("lanCode").toString().isEmpty()) {
-        phone->setProperty("lanCode",QVariant());
-        notice->setText("已切换为本机处理。");
-        notice->show();
-        syncControls();
-        return;
-    }
-    bool ok=false;
-    QString code=QInputDialog::getText(this,"连接局域网 AI",
-        "粘贴可信主机的临时连接码（仅本次登录有效）。\n转写会发送双方录音，生成纪要只发送文字。请先征得双方同意。",
-        QLineEdit::Password,{},&ok).trimmed();
-    if (!ok || !isVisible()) return;
-    lanai::Endpoint ep;
-    if (!ep.parse(code)) {
-        notice->setText("连接码格式错误，请完整复制一整行。");
-        notice->show();
-        return;
-    }
-    notice->setText("正在验证主机…");
-    notice->show();
-    remoteJob="health";
-    connection=lanai::request(this,ep,"health",{},[this,code,ep](QString error,QByteArray result){
-        connection=nullptr;
-        remoteJob.clear();
-        if (error.isEmpty() && result=="LabLink") {
-            phone->setProperty("lanCode",code);
-            notice->setText("已连接 "+ep.ip+"。点击局域网按钮可切回本机。");
-        } else notice->setText(error.isEmpty() ? "服务响应异常。" : error);
-        syncControls();
-    });
-    syncControls();
-}
-
-void CallDetails::remoteAI(bool summary) {
-    lanai::Endpoint ep;
-    if (connection || !ep.parse(phone->property("lanCode").toString())) return;
-    const QDir dir(segments->currentData().toString());
-    auto what=summary ? QString("当前片段的转写文字") : QString("当前片段的双方录音");
-    if (QMessageBox::question(this,"确认发送",QString("将%1发送到 %2 处理？请确认已征得双方同意。").arg(what,ep.ip),
-        QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes || !isVisible()) return;
-    QByteArray body;
-    notice->show();
-    if (summary) {
-        QFile text(dir.filePath("transcript.txt"));
-        if (!text.open(QIODevice::ReadOnly) || text.size()>256*1024 || (body=text.readAll()).isEmpty()) {
-            notice->setText("无法读取转写文本或内容过长。"); return;
-        }
-    } else {
-        QFile a(dir.filePath("local.wav")), b(dir.filePath("remote.wav"));
-        if (!a.open(QIODevice::ReadOnly) || !b.open(QIODevice::ReadOnly) ||
-            a.size()+b.size()+4>128*1024*1024) {
-            notice->setText("录音不可读或双轨合计超过 128 MiB。"); return;
-        }
-        body.resize(4);
-        qToBigEndian<quint32>(quint32(a.size()),body.data());
-        body.append(a.readAll());
-        body.append(b.readAll());
-        if (body.size()!=a.size()+b.size()+4) {notice->setText("录音读取失败。");return;}
-    }
-    remoteJob=summary?"summarize":"transcribe";
-    notice->setText("正在通过局域网处理，关闭详情将取消接收结果。");
-    connection=lanai::request(this,ep,remoteJob,body,[this,dir,summary](QString error,QByteArray data){
-        connection=nullptr;
-        remoteJob.clear();
-        if (error.isEmpty() && summary) {
-            QFile f(dir.filePath("transcript.txt"));
-            const auto obj=QJsonDocument::fromJson(data).object();
-            if (!f.open(QIODevice::ReadOnly) || obj["transcriptHash"].toString()!=
-                QString::fromLatin1(QCryptographicHash::hash(f.readAll(),QCryptographicHash::Sha256).toHex()))
-                error="转写已更改或纪要无效。";
-        }
-        if (error.isEmpty() && !summary && !data.startsWith("[")) error="转写结果无效。";
-        if (error.isEmpty()) {
-            QSaveFile out(dir.filePath(summary?"summary.json":"transcript.txt"));
-            if (!out.open(QIODevice::WriteOnly) || out.write(data)!=data.size() || !out.commit())
-                error="无法保存结果，请检查磁盘空间。";
-        }
-        if (error.isEmpty()) { refreshText();notice->hide(); }
-        else { notice->setText(error);notice->show(); }
-        syncControls();
-    });
-    syncControls();
 }

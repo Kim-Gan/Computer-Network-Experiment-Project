@@ -44,11 +44,13 @@ public:
         if (code==408 || code==480) return "timeout";
         return "failed";
     }
-    void finish(int code, bool cancelled=false, bool rejected=false, bool failed=false) {
+    void finish(int code, bool cancelled=false, bool rejected=false, bool failed=false, bool unanswered=false) {
         if (current.callId.isEmpty()) return;
         current.result = outcome(current.direction=="incoming",connected.isValid(),cancelled,rejected,code);
         if (connected.isValid()) current.durationSeconds = int(connected.elapsed()/1000);
         else if (failed) current.result = "failed";
+        // The existing missed outcome is disambiguated by direction.
+        else if (unanswered && current.direction=="outgoing") current.result = "missed";
         DatabaseManager::saveCall(account,current,lastError);
         current = {};
     }

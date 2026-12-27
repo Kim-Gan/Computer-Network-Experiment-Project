@@ -1,3 +1,4 @@
+#include "RecordingConsent.h"
 #include "CallRecording.h"
 #include <QCoreApplication>
 #include <QDir>
@@ -8,8 +9,34 @@
 #include <cmath>
 #include <cstdio>
 
+static bool checkConsent() {
+    using C=lablink::RecordingConsent;
+    using namespace std::chrono_literals;
+    const C::Time t{};
+    const std::string id(32,'a'), other(32,'b');
+    C caller,peer;
+    if (caller.receive("allow",id,t) || caller.begin("invalid",true,t)) return false;
+    if (!caller.begin(id,true,t) || caller.begin(other,true,t) ||
+        caller.receive("202",id,t) || caller.receive("allow",other,t) ||
+        caller.receive("renew",id,t) || caller.phase!=C::Asking) return false;
+    if (!peer.begin(id,false,t) || peer.receive("active",id,t) ||
+        !peer.accept(t+1s) || !caller.receive("allow",id,t+1s) ||
+        caller.receive("allow",id,t+2s) || !peer.receive("active",id,t+2s) ||
+        !caller.receive("renew",id,t+3s) || caller.phase!=C::Recording ||
+        peer.phase!=C::Remote || caller.expired(t+12s) || !caller.expired(t+13s) ||
+        caller.receive("renew",id,t+14s)) return false;
+    caller.clear();
+    peer.clear();
+    if (peer.begin(id,false,t) || caller.receive("allow",id,t) ||
+        !caller.begin(other,true,t) || caller.receive("allow",id,t) ||
+        caller.receive("allow",other,t+15s)) return false;
+    return peer.begin(other,false,t) && !peer.accept(t+15s);
+}
+
+
 // Two independent sources, no physical microphone or FreeSWITCH required.
 int main(int argc, char** argv) try {
+    if (!checkConsent()) return 20;
     QCoreApplication app(argc,argv);
     QDir dir(QDir::temp().filePath("lablink-" + QUuid::createUuid().toString(QUuid::WithoutBraces)));
     if (!QDir().mkdir(dir.path())) return 1;

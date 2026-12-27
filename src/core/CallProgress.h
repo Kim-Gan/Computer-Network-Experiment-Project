@@ -9,6 +9,12 @@ struct CallProgress {
     LocalEnd local = LocalEnd::None;
     bool inbound = false;
     bool established = false;
+    bool rang = false;
+    bool unanswered(int code) const {
+        if (inbound || established) return false;
+        return local == LocalEnd::Timeout ||
+               (local == LocalEnd::None && rang && (code == 408 || code == 480));
+    }
     std::optional<Clock::time_point> deadline;
 
     void startDial(Clock::time_point now) {

@@ -96,11 +96,18 @@ public:
 
 private:
     std::string target, serverHost;
-#if PJMEDIA_HAS_VIDEO
     void onInstantMessage(pj::OnInstantMessageParam& msg) override {
-        if (call && call->connected) call->receiveCamera(msg,false);
-    }
+        if (!call || !call->connected || call->ended || call->stopping) return;
+        if (msg.msgBody.rfind("LabLinkRec/1 ",0)==0) {
+            if (msg.contentType.substr(0,msg.contentType.find(';'))=="text/plain" &&
+                msg.msgBody.size()<80 && call->controlMessages.size()<32)
+                call->controlMessages.emplace_back(msg.fromUri,msg.msgBody);
+            return;
+        }
+#if PJMEDIA_HAS_VIDEO
+        call->receiveCamera(msg,false);
 #endif
+    }
     void onSendRequest(pj::OnSendRequestParam& result) override {
         const auto& e = result.e;
         if (e.type == PJSIP_EVENT_TSX_STATE && e.body.tsxState.type == PJSIP_EVENT_RX_MSG)
