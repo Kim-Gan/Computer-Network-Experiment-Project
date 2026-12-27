@@ -8,7 +8,7 @@ import re
 import sys
 import tempfile
 
-MODEL = "qwen3:8b"
+MODEL = "qwen3:4b"
 STRING = {"type": "string"}
 FIELDS = {"task": STRING, "owner": STRING, "due": STRING,
           "source": {"type": "integer", "minimum": 1}}
@@ -101,7 +101,7 @@ if __name__ == "__main__":
     try:
         generate(Path(sys.argv[1]))
     except ConnectionRefusedError:
-        sys.exit("未连接到本机 Ollama，请启动 Ollama 并准备 qwen3:8b 模型。")
+        sys.exit("未连接到本机 Ollama，请启动 Ollama 并准备 qwen3:4b 模型。")
     except TimeoutError:
         sys.exit("本地模型响应超时，请检查模型运行状态。")
     except Exception as exc:

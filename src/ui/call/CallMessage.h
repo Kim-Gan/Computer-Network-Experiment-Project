@@ -16,6 +16,7 @@ inline QString callMessage(const CallProgress& progress, int code) {
     }
     if (progress.established && code < 300) return "通话已结束";
     if (progress.inbound && !progress.established && code == 487) return "对方已取消呼叫";
+    if (progress.unanswered(code)) return "无人接听";
     switch (code) {
     case 403: return "服务器拒绝了本次呼叫";
     case 404: return "未找到分机，请检查号码";

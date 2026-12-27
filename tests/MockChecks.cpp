@@ -1,5 +1,6 @@
 #include "ui/main/MainWindow.h"
 #include "ui/history/CallDetails.h"
+#include "ui/history/TranscriptView.h"
 #include "core/CameraState.h"
 #include "ui/video/VideoWindow.h"
 #include "media/DeviceManager.h"
@@ -46,6 +47,9 @@ static int checkCallOutcomes() {
     if (p.expired(start+60s)) return 40;
     p.startDial(start);
     if (p.expired(start+29999ms) || !p.expired(start+30s)) return 41;
+    if (p.unanswered(480) || p.unanswered(408)) return 90;
+    p.rang = true;
+    if (callMessage(p,480)!="无人接听" || p.unanswered(486) || p.unanswered(603)) return 91;
     p.local = End::Timeout;
     if (p.expired(start+31s) || !callMessage(p,487).contains("30 秒")) return 42;
     p.local = End::Cancel;
@@ -109,6 +113,7 @@ static bool checkSegments(MainWindow& phone) {
         ~Cleanup() {
             for (auto& folder : folders) {
                 QFile::remove(folder+"/transcript.txt");
+                QFile::remove(folder+"/speech-spans.json");
                 QDir().rmdir(folder);
             }
             QDir().rmdir(root);
@@ -125,13 +130,61 @@ static bool checkSegments(MainWindow& phone) {
     if (paths.size()!=2 || !segments(root,QUuid::createUuid().toString(QUuid::WithoutBraces)).isEmpty()
         || recordingRoot({"test","1001"})==recordingRoot({"test","1002"})
         || recordingRoot({"test","1001"})==recordingRoot({"other","1001"})) return false;
-    auto view = new CallDetails(&phone,"1002","test",paths);
+    auto view = new CallDetails(&phone,"1002","test",paths,"1002");
     view->show();
     auto selector = view->findChild<QComboBox*>("recordingSegments");
-    auto transcript = view->findChild<QPlainTextEdit*>("segmentText");
+    auto transcript = view->findChild<QTextBrowser*>("segmentText");
     if (!selector || !transcript || transcript->toPlainText()!=paths.first()) return false;
     selector->setCurrentIndex(1);
-    const bool ok = transcript->toPlainText()==paths.last();
+    if (transcript->toPlainText()!=paths.last()) return false;
+    auto copy=view->findChild<QPushButton*>("copyTranscript");
+    auto save=view->findChild<QPushButton*>("exportTranscript");
+    auto notes=view->findChild<QPushButton*>("exportNotes");
+    if (!copy || !save || !notes || notes->isEnabled()) return false;
+    QFile text(paths.last()+"/transcript.txt");
+    if (!text.open(QIODevice::WriteOnly)) return false;
+    text.write("[00:07.270] 对方：测试 <文字>\n[00:08.019] 我：收到\n");
+    text.close();
+    if (!CallDetails::refreshOpen(&phone,paths.last())) return false;
+    const auto body=transcript->toPlainText();
+    const auto name=phone.contactNameFor("1002");
+    if (!body.contains(name.isEmpty() ? QString("分机 1002") : name) ||
+        !body.contains("00:07") || body.contains(".270") || !body.contains("我") ||
+        !copy->isEnabled() || !save->isEnabled()) return false;
+    auto cursor=transcript->document()->find("测试 <文字>");
+    if (cursor.isNull() || cursor.charFormat().anchorHref()!="seek:7270" ||
+        QUrl(cursor.charFormat().anchorHref()).path()!="7270") return false;
+    auto timed=dynamic_cast<TranscriptView*>(transcript);
+    if (!timed) return false;
+    auto highlighted=[timed](qint64 ms){
+        timed->highlightAt(ms);
+        const auto ranges=timed->extraSelections();
+        return ranges.isEmpty() ? QString() : ranges.first().cursor.selectedText();
+    };
+    if (!highlighted(7269).isEmpty() || !highlighted(7270).contains("测试 <文字>") ||
+        !highlighted(8019).contains("收到") || !highlighted(8018).contains("00:07") ||
+        !highlighted(-1).isEmpty() || timed->toPlainText()!=body) return false;
+    QFile spans(paths.last()+"/speech-spans.json");
+    if (!text.open(QIODevice::ReadOnly) || !spans.open(QIODevice::WriteOnly)) return false;
+    const auto hash=QCryptographicHash::hash(text.readAll(),QCryptographicHash::Sha256).toHex();
+    text.close();
+    spans.write(QByteArray(R"({"transcriptHash":")")+hash+
+        R"(","spans":{"我":[[8019,8500]],"对方":[[7270,7500],[7900,9000],[10500,11000]]}})");
+    spans.close();
+    if (!CallDetails::refreshOpen(&phone,paths.last())) return false;
+    if (!highlighted(7600).contains("测试 <文字>") || !highlighted(9700).isEmpty() ||
+        !highlighted(10500).contains("测试 <文字>")) return false;
+    highlighted(8019);
+    if (timed->extraSelections().size()!=2 || !highlighted(8500).contains("测试 <文字>") ||
+        timed->extraSelections().size()!=1 || !highlighted(9000).isEmpty()) return false;
+    timed->highlightAt(8200);
+    if (timed->extraSelections().size()!=2) return false;
+    if (!text.open(QIODevice::WriteOnly|QIODevice::Truncate)) return false;
+    text.close();
+    CallDetails::refreshOpen(&phone,paths.last());
+    if (copy->isEnabled() || save->isEnabled() || !timed->extraSelections().isEmpty()) return false;
+    selector->setCurrentIndex(0);
+    const bool ok = transcript->toPlainText()==paths.first() && save->isEnabled();
     view->close();
     return ok;
 }
@@ -433,7 +486,7 @@ int runChecks(MainWindow &w) {
     table->selectRow(missed);
     details->click();
     auto view = w.findChild<QDialog*>("callDetailsView");
-    if (!view || !view->isVisible() || view->findChild<QPlainTextEdit*>("segmentText")) return 84;
+    if (!view || !view->isVisible() || view->findChild<QTextBrowser*>("segmentText")) return 84;
     view->close();
     if (!redial->isEnabled() || !details->isEnabled()) return 85;
     table->selectRow(missed);

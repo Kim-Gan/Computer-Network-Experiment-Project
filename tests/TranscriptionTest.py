@@ -3,6 +3,8 @@ from pathlib import Path
 import subprocess
 import sys
 import wave
+import json
+import hashlib
 import tempfile
 import uuid
 import unittest
@@ -15,7 +17,7 @@ class TranscriptionTest(unittest.TestCase):
         self.folder = Path(tempfile.gettempdir()) / ("lablink-" + uuid.uuid4().hex)
         self.folder.mkdir()
         self.addCleanup(self.folder.rmdir)
-        for name in ("local.wav", "remote.wav", "transcript.txt"):
+        for name in ("local.wav", "remote.wav", "transcript.txt", "speech-spans.json"):
             self.addCleanup((self.folder / name).unlink, missing_ok=True)
         self.output = self.folder / "transcript.txt"
 
@@ -49,6 +51,11 @@ class TranscriptionTest(unittest.TestCase):
         self.track("remote", speech + delay)
         self.track("local", delay + speech)
         self.execute(True)
+        timing = json.loads((self.folder / "speech-spans.json").read_text(encoding="utf8"))
+        self.assertEqual(timing["transcriptHash"], hashlib.sha256(self.output.read_bytes()).hexdigest())
+        for who in ("我", "对方"):
+            start, end = timing["spans"][who][0]
+            self.assertGreater(end, start)
         first = self.output.read_text(encoding="utf8")
         self.assertLess(first.index("对方："), first.index("我："))
         stamps = [float(next(line for line in first.splitlines() if who in line)[4:10])

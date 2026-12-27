@@ -87,6 +87,13 @@ public:
     int status() const { return status_; }
 
 private:
+    void onInstantMessage(pj::OnInstantMessageParam& msg) override {
+        if (call && call->connected && !call->ended && !call->stopping &&
+            msg.contentType.substr(0,msg.contentType.find(';'))=="text/plain" &&
+            msg.msgBody.size()<80 && msg.msgBody.rfind("LabLinkRec/1 ",0)==0 &&
+            call->controlMessages.size()<32)
+            call->controlMessages.emplace_back(msg.fromUri,msg.msgBody);
+    }
     std::string target;
     void onSendRequest(pj::OnSendRequestParam& result) override {
         const auto& e = result.e;

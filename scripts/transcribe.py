@@ -1,6 +1,7 @@
 """Offline, two-track Mandarin transcription. Python 3.9+, Windows x64."""
 import ctypes as c
 import json
+import hashlib
 import os
 from pathlib import Path
 import sys
@@ -31,7 +32,7 @@ def engine():
     return lib
 
 
-def read_track(lib, model, path, speaker):
+def read_track(lib, model, path, speaker, spans):
     with wave.open(str(path), "rb") as audio:
         if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (1, 2, 16000):
             raise ValueError(f"{path.name} 需要 16 kHz 单声道 16 位 PCM")
@@ -57,6 +58,7 @@ def read_track(lib, model, path, speaker):
                     raw = lib.vosk_recognizer_final_result(rec)
                 words = json.loads(raw).get("result", [])
                 if words:
+                    spans[speaker].append([round(words[0]["start"]*1000), round(words[-1]["end"]*1000)])
                     yield (round(words[0]["start"] * 1000), speaker,
                            "".join(w["word"] for w in words))
                 if not block:
@@ -121,7 +123,7 @@ def punctuated_rows(ms, speaker, text, tokens, punct):
 
 
 
-def sense_rows(paths):
+def sense_rows(paths, spans):
     from array import array
     base = ROOT / "sense"
     sys.path.insert(0, str(base))
@@ -162,6 +164,9 @@ def sense_rows(paths):
                     text = stream.result.text.strip()
                     if text:
                         ms = round(segment.start / 16)
+                        # Punctuation can merge two phrases. Keep their silent gap.
+                        stop = round(min(audio.getnframes(), segment.start + len(segment.samples)) / 16)
+                        spans[speaker].append([ms, stop])
                         if punct is None:
                             yield ms, speaker, text
                         else:
@@ -171,7 +176,7 @@ def sense_rows(paths):
                             if not pending:
                                 start = ms
                             pending += text
-                            end = ms + round(len(segment.samples) / 16)
+                            end = stop
                             tokens.extend((t, ms + round(ts * 1000)) for t, ts in
                                           zip(stream.result.tokens, stream.result.timestamps))
                     vad.pop()
@@ -181,13 +186,13 @@ def sense_rows(paths):
             yield from punctuated_rows(start, speaker, pending, tokens, punct)
 
 
-def vosk_rows(paths):
+def vosk_rows(paths, spans):
     lib = engine()
     model = lib.vosk_model_new(str(MODEL).encode())
     if not model:
         raise RuntimeError("中文模型加载失败，请检查模型文件")
     try:
-        rows = [row for path, speaker in paths for row in read_track(lib, model, path, speaker)]
+        rows = [row for path, speaker in paths for row in read_track(lib, model, path, speaker, spans)]
     finally:
         lib.vosk_model_free(model)
     return rows
@@ -197,10 +202,11 @@ def transcribe(folder):
     paths = [(folder / "local.wav", "我"), (folder / "remote.wav", "对方")]
     if not all(path.is_file() for path, _ in paths):
         raise ValueError("请选择同时包含 local.wav 和 remote.wav 的录音目录")
+    spans = {"我": [], "对方": []}
     if (ROOT / "sense" / "model.int8.onnx").exists():
-        rows = list(sense_rows(paths))
+        rows = list(sense_rows(paths, spans))
     else:
-        rows = vosk_rows(paths)
+        rows = vosk_rows(paths, spans)
     if not rows:
         raise ValueError("没有识别到语音，请检查录音是否有声")
     lines = []
@@ -213,6 +219,15 @@ def transcribe(folder):
         f.write("\n".join(lines) + "\n")
     try:
         os.replace(temp, output)
+    finally:
+        temp.unlink(missing_ok=True)
+    # Bind timings to the exact bytes on disk, including platform line endings.
+    timing = {"transcriptHash": hashlib.sha256(output.read_bytes()).hexdigest(), "spans": spans}
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False, mode="w", encoding="utf-8") as f:
+        temp = Path(f.name)
+        json.dump(timing, f, ensure_ascii=False)
+    try:
+        os.replace(temp, folder / "speech-spans.json")
     finally:
         temp.unlink(missing_ok=True)
     return output
