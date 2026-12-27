@@ -1,7 +1,7 @@
 #include "SipCall.h"
 #include "media/DeviceManager.h"
 #include "contacts/PresenceMonitor.h"
-#include "ui/video/VideoSink.h"
+#include "ui/video/RemoteVideo.h"
 #include <QApplication>
 #include <QElapsedTimer>
 #include <memory>
@@ -184,16 +184,18 @@ int main(int argc, char** argv) try {
         peer->reply(PJSIP_SC_OK);
         if (!wait([&]{ return peer->connected && outgoing.connected &&
             peer->remoteSlot >= 0 && outgoing.remoteSlot >= 0; })) return 4;
-        VideoSink rx, tx, local;
+        RemoteVideo rx, tx;
+        VideoSink local;
         QLabel a,b,c;
-        if (!rx.attach(peer->remoteSlot,640,480) || !tx.attach(outgoing.remoteSlot,640,480))
-            return 5;
+        auto render = [&]{
+            tx.update(outgoing.remoteSlot,outgoing.cameraState,&b);
+            return rx.update(peer->remoteSlot,peer->cameraState,&a);
+        };
         bool ok = wait([&]{
             pjsua_vid_conf_port_info info{};
             if (pjsua_vid_conf_get_port_info(outgoing.encoderSlot,&info) == PJ_SUCCESS &&
                 info.transmitter_cnt) local.attach(info.transmitters[0],320,240);
-            rx.paint(&a);
-            tx.paint(&b);
+            render();
             local.paint(&c);
             if (camera) return !a.pixmap().isNull() && !b.pixmap().isNull() && !c.pixmap().isNull();
             return hasColor(a) && hasColor(b) && hasColor(c);
@@ -228,13 +230,14 @@ int main(int argc, char** argv) try {
         })) return 28;
         b.clear();
         if (!wait([&]{
-            tx.paint(&b);
-            return peer->cameraState.peerOff && outgoing.cameraState.confirmed() &&
+            render();
+            return peer->cameraState.peerOff && a.pixmap().isNull() && outgoing.cameraState.confirmed() &&
                 !b.pixmap().isNull() && routed(audio,0) && routed(0,audio);
         })) return 35;
         // Both loopback endpoints share a device. Release the last owner as well.
         peer->toggleCamera();
         if (!wait([&]{return !pjsua_vid_dev_is_active(ac.videoConfig.defaultCaptureDevice);})) return 29;
+        if (!wait([&]{render(); return outgoing.cameraState.peerOff && b.pixmap().isNull();})) return 38;
         outgoing.toggleCamera();
         peer->toggleCamera();
         c.clear();
@@ -246,11 +249,47 @@ int main(int argc, char** argv) try {
         })) return 30;
         a.clear();
         if (!wait([&]{
-            rx.paint(&a);
+            render();
             return !peer->cameraState.peerOff && outgoing.cameraState.confirmed() &&
-                !outgoing.cameraState.peerOff && peer->cameraState.confirmed() && !a.pixmap().isNull();
+                !outgoing.cameraState.peerOff && peer->cameraState.confirmed() && !a.pixmap().isNull()
+                && outgoing.cameraState.frameConfirmed() && peer->cameraState.frameConfirmed();
         })) return 36;
         std::puts("Camera released and fresh preview received");
+        local.reset();
+        if (!camera) {
+            for (int hold : {250, 500, 9000}) {
+                outgoing.toggleCamera();
+                if (!wait([&]{render(); return peer->cameraState.peerOff && a.pixmap().isNull();})) return 39;
+                QElapsedTimer off;
+                off.start();
+                while (off.elapsed()<hold) {
+                    ep.libHandleEvents(10);
+                    outgoing.pollCamera();
+                    peer->pollCamera();
+                    if (render() || !a.pixmap().isNull()) return 40;
+                }
+                outgoing.toggleCamera();
+                if (!wait([&]{
+                    render();
+                    return hasColor(a) && outgoing.cameraState.frameConfirmed() &&
+                        routed(audio,0) && routed(0,audio);
+                })) return 41;
+            }
+            // Simulate a media outage without a camera-off signal.
+            outgoing.vidSetStream(PJSUA_CALL_VID_STRM_STOP_TRANSMIT,pj::CallVidSetStreamParam());
+            QElapsedTimer outage;
+            outage.start();
+            while (!render() && outage.elapsed()<11000) {
+                ep.libHandleEvents(10);
+                peer->pollCamera();
+                outgoing.pollCamera();
+            }
+            if (outage.elapsed()<8000 || outage.elapsed()>=11000 || peer->cameraState.peerOff) return 42;
+            rx.retry();
+            peer->cameraState.requestFrame();
+            outgoing.vidSetStream(PJSUA_CALL_VID_STRM_START_TRANSMIT,pj::CallVidSetStreamParam());
+            if (!wait([&]{return !render() && hasColor(a);})) return 43;
+        }
         bool resumed = outgoing.vidStreamIsRunning(-1,PJMEDIA_DIR_ENCODING);
         auto& caller = hangupFromPeer ? *peer : outgoing;
         if (!hangupFromPeer) {

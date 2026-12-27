@@ -69,8 +69,13 @@ public:
         }
         return true;
     }
-    void paint(QLabel* target) {
+    void discard() {
         if (!box) return;
+        QMutexLocker guard(&box->lock);
+        box->frame = QImage();
+    }
+    bool paint(QLabel* target) {
+        if (!box) return false;
         QImage image;
         {
             QMutexLocker guard(&box->lock);
@@ -79,6 +84,7 @@ public:
         if (!image.isNull())
             target->setPixmap(QPixmap::fromImage(image).scaled(target->contentsRect().size(),
                               Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        return !image.isNull();
     }
 };
 #endif

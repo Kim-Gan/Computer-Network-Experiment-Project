@@ -17,7 +17,7 @@
 #include "ui/call/VoiceCallWindow.h"
 #include "contacts/PresenceMonitor.h"
 #include "ui/video/VideoWindow.h"
-#include "ui/video/VideoSink.h"
+#include "ui/video/RemoteVideo.h"
 #endif
 #include <QApplication>
 #include <QCloseEvent>
@@ -261,7 +261,8 @@ class LoginWindow final : public QWidget {
     QElapsedTimer duration;
     bool notified = false;
 #if defined(LABLINK_INTEGRATED) && PJMEDIA_HAS_VIDEO
-    VideoSink localView, remoteView;
+    VideoSink localView;
+    RemoteVideo remoteView;
     unsigned revision = 0;
     QElapsedTimer frameClock;
     void clearVideo() {
@@ -269,6 +270,7 @@ class LoginWindow final : public QWidget {
         remoteView.reset();
         frameClock.invalidate();
         phone.video->hide();
+        phone.video->retryVideo->hide();
         phone.video->remote->clear();
         phone.video->preview->clear();
     }
@@ -280,7 +282,7 @@ class LoginWindow final : public QWidget {
             localView.reset();
             remoteView.reset();
             revision = call.mediaRevision;
-            v->remote->setText(call.remoteSlot < 0 ? "未协商远端视频，当前可语音通话" : "等待对方画面…");
+            v->remote->setText(call.remoteSlot < 0 ? "未协商远端视频，当前可语音通话" : "正在连接视频…");
             v->preview->setText("等待本地画面…");
             v->setWindowTitle("视频通话 · " + voice.displayName() + "  (F11 全屏)");
             if (!frameClock.isValid()) v->show();
@@ -293,15 +295,7 @@ class LoginWindow final : public QWidget {
         v->camera->setChecked(call.sending);
         if (frameClock.elapsed() < 50) return;
         frameClock.restart();
-        if (call.cameraState.peerOff) {
-            remoteView.reset();
-            v->remote->setText("对方已关闭摄像头");
-        } else if (call.remoteSlot >= 0) {
-            if (v->remote->text() == "对方已关闭摄像头")
-                v->remote->setText("等待对方画面…");
-            if (remoteView.attach(call.remoteSlot, 640, 480)) remoteView.paint(v->remote);
-            else v->remote->setText("远端视频连接失败");
-        }
+        v->retryVideo->setVisible(remoteView.update(call.remoteSlot,call.cameraState,v->remote));
         if (!call.sending || call.encoderSlot < 0) {
             localView.reset();
             v->preview->setText(call.cameraError ? "摄像头启动失败，请重试" : call.sending ? "未启用上行视频" : "摄像头已关闭");
@@ -760,6 +754,15 @@ public:
 #if PJMEDIA_HAS_VIDEO
         connect(phone.dialVideo,&QPushButton::clicked,this,[this]{ phoneAction(phone.dialVideo); });
         connect(phone.video->mic,&QPushButton::clicked,this,[this]{ phoneAction(&mute); });
+        connect(phone.video->retryVideo,&QPushButton::clicked,this,[this]{
+            auto* acc = engine.account();
+            if (!acc || !acc->call || !acc->call->connected || acc->call->stopping ||
+                acc->call->cameraState.peerOff) return;
+            remoteView.retry();
+            acc->call->cameraState.requestFrame();
+            phone.video->retryVideo->hide();
+            phone.video->remote->setText("正在恢复视频…");
+        });
         connect(phone.video->camera,&QPushButton::clicked,this,[this]{ phoneAction(phone.video->camera); });
         connect(phone.video->speaker,&QPushButton::clicked,this,[this]{ phoneAction(phone.video->speaker); });
         connect(phone.video,&QDialog::finished,this,[this]{ phoneAction(&stop); });

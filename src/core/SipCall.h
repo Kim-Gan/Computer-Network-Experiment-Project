@@ -121,6 +121,10 @@ public:
             }
             cameraState.publish(sending);
         }
+        if (sending && encoderSlot>=0 && cameraState.keyframeDue()) {
+            try { vidSetStream(PJSUA_CALL_VID_STRM_SEND_KEYFRAME, pj::CallVidSetStreamParam()); }
+            catch (const pj::Error& e) { PJ_LOG(3,("Camera","Keyframe request: %d",e.status)); }
+        }
         pj::SendInstantMessageParam msg;
         msg.content = cameraState.next();
         cameraRelay.poll(msg.content,cameraState.unconfirmed());

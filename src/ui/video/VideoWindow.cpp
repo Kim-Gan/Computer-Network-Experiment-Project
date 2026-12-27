@@ -8,6 +8,12 @@ VideoWindow::VideoWindow(QWidget *owner, bool live) : QDialog(owner) {
     setWindowFlags(Qt::Window);
     setWindowModality(Qt::NonModal);
     remote = ui.remote;
+    retryVideo = new QPushButton("重新加载视频",this);
+    retryVideo->setAutoDefault(false);
+    retryVideo->setCursor(Qt::PointingHandCursor);
+    retryVideo->hide();
+    ui.remoteLayout->addWidget(retryVideo,0,0,Qt::AlignBottom|Qt::AlignHCenter);
+    ui.remoteLayout->setContentsMargins(0,0,0,8);
     preview = ui.preview;
     camera = ui.camera;
     mic = ui.micButton;
