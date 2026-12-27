@@ -2,6 +2,8 @@
 #include "../call/CallMessage.h"
 #ifdef LABLINK_INTEGRATED
 #include "AccountDialog.h"
+#include <QToolTip>
+#include <QAction>
 #include "ui/main/MainWindow.h"
 #include "ui/history/CallDetails.h"
 #include <QDir>
@@ -41,6 +43,8 @@ class LoginWindow final : public QWidget {
     QElapsedTimer elapsed;
     State phase = State::Offline;
     bool closing = false;
+    bool passwordChanged = false;
+    int accountSession = 0;
     bool offline = false;
     bool networkStopAttempted = false;
     void networkState(bool lost) {
@@ -564,6 +568,12 @@ class LoginWindow final : public QWidget {
     void finish(const QString& message, bool error = true) {
 #ifdef LABLINK_INTEGRATED
         presence.clear();
+        ++accountSession;
+        if (auto button=phone.findChild<QPushButton*>("syncMembers")) {
+            button->setText("同步成员");
+            button->setProperty("syncing",false);
+            button->setEnabled(true);
+        }
         phone.hide();
         phone.history.finish(0,false,false,true);
 #endif
@@ -573,6 +583,13 @@ class LoginWindow final : public QWidget {
         clearVideo();
 #endif
         engine.reset();
+#ifdef LABLINK_INTEGRATED
+        if (passwordChanged) {
+            passwordChanged=false;
+            password.clear();
+            showState(State::Offline,"密码已修改，请使用新密码重新登录。",false);
+        } else
+#endif
         showState(State::Offline, message, error);
         password.setFocus();
         if (closing) close();
@@ -630,6 +647,10 @@ class LoginWindow final : public QWidget {
                 acc->checkNetwork();
                 refreshPhone();
 #ifdef LABLINK_INTEGRATED
+                if (passwordChanged && !acc->call) {
+                    submit();
+                    return;
+                }
                 if (presenceClock.elapsed()>=500) {
                     presenceClock.restart();
                     presence.refresh([this](const QString& number,lablink::Presence state){
@@ -693,26 +714,72 @@ public:
         layout->addWidget(&action);
         layout->addWidget(&status);
 #ifdef LABLINK_INTEGRATED
-        auto links=new QHBoxLayout;
-        layout->addLayout(links);
-        auto link=[&](QString title,QString op){
-            auto button=new QPushButton(title);
-            button->setStyleSheet("QPushButton{background:transparent;color:#1959bf;padding:4px;font-size:14px;}");
-            links->addWidget(button);
-            connect(button,&QPushButton::clicked,this,[this,title,op]{
-                if (phase!=State::Offline) return;
-                auto id=lablink::accountDialog(this,server.text().trimmed(),extension.text().trimmed(),op,title);
-                if (!id.isEmpty()) {
-                    extension.setText(id);
-                    password.clear();
-                    password.setFocus();
-                    showState(State::Offline,"分机 "+id+" · 请输入新密码登录");
+        auto signup=new QPushButton("注册账号");
+        signup->setStyleSheet("QPushButton{background:transparent;color:#1959bf;padding:4px;font-size:14px;}"
+                              "QPushButton:hover{text-decoration:underline;}");
+        signup->setCursor(Qt::PointingHandCursor);
+        layout->addWidget(signup,0,Qt::AlignCenter);
+        connect(signup,&QPushButton::clicked,this,[this]{
+            if (phase!=State::Offline) return;
+            const auto host=server.text().trimmed();
+            if (QHostAddress(host).protocol()!=QAbstractSocket::IPv4Protocol)
+                return showState(State::Offline,"请先填写服务器 IPv4 地址。",true);
+            auto result=lablink::accountDialog(this,host,{},false);
+            if (!result.number.isEmpty()) {
+                extension.setText(result.number);
+                password.clear();
+                password.setFocus();
+                showState(State::Offline,"注册成功 · 分机 "+result.number+"，请输入密码登录。");
+            }
+        });
+        phone.manageAccount=[this](bool profile){
+            if (phase!=State::Online || !engine.account() || engine.account()->call) return;
+            auto button=phone.findChild<QPushButton*>("syncMembers");
+            if (!button || button->property("syncing").toBool()) return;
+            const auto host=server.text().trimmed(), self=extension.text().trimmed();
+            const int session=accountSession;
+            auto complete=[this,host,self,button,session](QString error,bool profileSaved){
+                if (session!=accountSession || phase!=State::Online || !engine.account()) return;
+                button->setProperty("syncing",false);
+                button->setEnabled(!engine.account()->call);
+                if (error.isEmpty()) {
+                    phone.reloadDirectory({host,self});
+                    presence.start(*engine.account(),host,self,phone.contactNumbers());
                 }
-            });
+                button->setText(error.isEmpty()?(profileSaved?"资料已保存":"已同步"):"同步失败");
+                button->setToolTip(error);
+                if (!error.isEmpty()) QToolTip::showText(button->mapToGlobal(button->rect().bottomLeft()),error,button);
+                const int revision=button->property("revision").toInt()+1;
+                button->setProperty("revision",revision);
+                QTimer::singleShot(2500,button,[button,revision]{
+                    if (button->property("revision").toInt()==revision && !button->property("syncing").toBool()) {
+                        button->setText("同步成员");
+                        button->setToolTip({});
+                    }
+                });
+            };
+            if (!profile) {
+                button->setText("同步中…");
+                button->setProperty("syncing",true);
+                button->setEnabled(false);
+                lablink::requestAccount(&phone,host,{{"op","members"}},
+                    [this,session,host,complete](QJsonObject reply,QString error){
+                        if (session!=accountSession || phase!=State::Online) return;
+                        if (error.isEmpty() && !lablink::saveMembers(host,reply["members"].toArray()))
+                            error="无法更新本地通讯录，请检查数据库。";
+                        complete(error,false);
+                    });
+                return;
+            }
+            auto result=lablink::accountDialog(&phone,host,self,true);
+            if (result.number!=self || session!=accountSession || phase!=State::Online || !engine.account()) return;
+            if (result.changedPassword) {
+                passwordChanged=true;
+                if (!engine.account()->call) submit();
+                return;
+            }
+            complete(result.cached?QString():QString("资料已保存，请重新同步本地通讯录。"),true);
         };
-        link("注册账号","register");
-        link("修改密码","change");
-        link("同步成员","members");
         phone.installEventFilter(this);
         connect(voice.primary(), &QPushButton::clicked, this, [this] {
             if (phase != State::Online) return;
@@ -778,7 +845,9 @@ public:
             if (error == QProcess::FailedToStart) endTranscription(false);
         });
         connect(phone.record,&QPushButton::clicked,this,&LoginWindow::toggleRecording);
-        connect(phone.logout, &QPushButton::clicked, this, &LoginWindow::submit);
+        connect(phone.logout,&QAction::triggered,this,[this]{
+            if (phase==State::Online && engine.account() && !engine.account()->call) submit();
+        });
         for (auto* button : {&dial, &accept, &mute, &stop})
             connect(button, &QPushButton::clicked, this, [this,button]{ phoneAction(button); });
         callStatus.setTextFormat(Qt::PlainText);

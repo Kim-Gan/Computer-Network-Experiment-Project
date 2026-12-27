@@ -1,4 +1,5 @@
 """Temporary TLS account service for two trusted LabLink test machines."""
+import base64
 import collections, hashlib, hmac, ipaddress, json, os, re, socketserver, ssl
 import subprocess, sys, tempfile, threading, time
 from pathlib import Path
@@ -47,9 +48,49 @@ def field(variables, name):
     return variables.find('variable[@name="'+name+'"]')
 
 
+ACCOUNTS = ('1001','1002') + POOL
+
+
+def avatar(number, variables):
+    tag = field(variables, 'lablink_avatar')
+    if tag is not None and re.fullmatch('[a-f0-9]{64}', tag.get('value','')):
+        path = STATE / (number+'-'+tag.get('value')+'.rgb')
+        if path.is_file() and path.stat().st_size == 64*64*3:
+            return base64.b64encode(path.read_bytes()).decode('ascii')
+    return ''
+
+
+def update_profile(number, record, name, group, encoded):
+    try:
+        image = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise Invalid('头像格式错误。')
+    if image and len(image)!=64*64*3:
+        raise Invalid('头像尺寸错误。')
+    variables = record[-1]
+    digest = hashlib.sha256(image).hexdigest() if image else ''
+    for key, value in [('effective_caller_id_name', name), ('lablink_group', group),
+                       ('lablink_avatar', digest)]:
+        tag = field(variables,key)
+        if tag is None:
+            tag = ET.SubElement(variables,'variable',name=key)
+        tag.set('value',value)
+    target = STATE / (number+'-'+digest+'.rgb')
+    if image:
+        # Only the fixed-size pixel buffer is stored. No image decoder runs as root.
+        target.write_bytes(image)
+    commit(record)
+    for file in STATE.glob(number+'-*.rgb'):
+        if file != target:
+            try:
+                file.unlink()
+            except OSError:
+                print('Could not remove previous avatar',flush=True)
+
+
 def members():
     rows = []
-    for number in POOL:
+    for number in ACCOUNTS:
         record = read(number)
         if not record:
             continue
@@ -57,7 +98,8 @@ def members():
         group = field(variables, 'lablink_group')
         name = field(variables, 'effective_caller_id_name')
         if group is not None and name is not None:
-            rows.append(dict(number=number, name=name.get('value'), group=group.get('value')))
+            rows.append(dict(number=number, name=name.get('value'), group=group.get('value'),
+                             avatar=avatar(number,variables)))
     return rows
 
 
@@ -121,19 +163,21 @@ def process(req, peer):
     if op == 'members':
         return dict(ok=True, members=members())
     pwd = req.get('password','')
-    if not re.fullmatch(r'(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9!@#._-]{10,64}', pwd):
+    if op in ('register','change') and not re.fullmatch(r'(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9!@#._-]{10,64}', pwd):
         raise Invalid('密码须为 10–64 位并包含字母和数字。')
-    if op == 'register':
+    if op in ('register','profile'):
         name, group = req.get('name','').strip(), req.get('group')
         if not re.fullmatch(r'[\u3400-\u9fffA-Za-z0-9· _-]{1,20}', name) or group not in GROUPS:
             raise Invalid('请检查姓名和课题组。')
-        if any(m['name']==name and m['group']==group for m in members()):
+        if any(m['name']==name and m['group']==group and
+               (op=='register' or m['number']!=req.get('number')) for m in members()):
             raise Invalid('该组已有同名注册成员，请先同步成员核对。')
+    if op == 'register':
         number, record = allocate()
         variables = record[-1]
         field(variables,'effective_caller_id_name').set('value',name)
         ET.SubElement(variables,'variable', name='lablink_group', value=group)
-    elif op == 'change':
+    elif op in ('change','profile'):
         now = time.monotonic()
         attempts = ATTEMPTS[peer]
         while attempts and now-attempts[0] > 60:
@@ -141,15 +185,18 @@ def process(req, peer):
         if len(attempts) >= 5:
             raise Invalid('原密码连续错误，请一分钟后再试。')
         number = req.get('number','')
-        record = read(number) if number in ('1001','1002')+POOL else None
+        record = read(number) if number in ACCOUNTS else None
         current = record[3].get('value','') if record else ''
         if not current or '$$' in current or not hmac.compare_digest(
                 current.encode(),req.get('old','').encode()):
             attempts.append(now)
             raise Invalid('分机或原密码错误，使用默认密码的分机不可改密。')
+        attempts.clear()
+        if op=='profile':
+            update_profile(number,record,name,group,req.get('avatar',''))
+            return dict(ok=True,number=number,members=members())
         if pwd == current:
             raise Invalid('新密码不能与原密码相同。')
-        attempts.clear()
     else:
         raise Invalid('未知操作。')
     record[3].set('value',pwd)
@@ -167,8 +214,8 @@ class Handler(socketserver.BaseRequestHandler):
             with self.server.context.wrap_socket(self.request,server_side=True) as conn:
                 conn.settimeout(60)
                 with conn.makefile('rb') as stream:
-                    line = stream.readline(2049)
-                if not line.endswith(b'\n') or len(line)>2048:
+                    line = stream.readline(20481)
+                if not line.endswith(b'\n') or len(line)>20480:
                     return
                 try:
                     req = json.loads(line)

@@ -1,4 +1,5 @@
 #include "ui/main/MainWindow.h"
+#include "ui/login/AccountDialog.h"
 #include "ui/history/CallDetails.h"
 #include "ui/history/TranscriptView.h"
 #include "core/CameraState.h"
@@ -83,6 +84,17 @@ bool checkContactPersistence() {
         if (!db.open(error,path)) return false;
         repo.load(key,error);
         if (!error.isEmpty() || !repo.setFavorite("1002",true,error)) return false;
+        const QByteArray pixels(64*64*3,'x');
+        QJsonObject profile{{"number","1002"},{"name","林同学"},{"group","多媒体组"},
+                            {"avatar",QString::fromLatin1(pixels.toBase64())}};
+        if (!saveMembers(key.server,QJsonArray{profile})) return false;
+        const auto updated=repo.load(key,error);
+        if (updated.isEmpty() || updated.first().name!="林同学" || !updated.first().favorite ||
+            updated.first().group!="多媒体组") return false;
+        QSqlQuery photo(DatabaseManager::connection());
+        if (!photo.exec("SELECT pixels FROM member_photos WHERE server='mock' AND number='1002'") ||
+            !photo.next() || photo.value(0).toByteArray()!=pixels) return false;
+        photo.finish();
         DevicePreferences prefs{"mic","speaker","camera"};
         if (!prefs.save(key,error)) return false;
     }
@@ -186,6 +198,17 @@ static bool checkSegments(MainWindow& phone) {
     selector->setCurrentIndex(0);
     const bool ok = transcript->toPlainText()==paths.first() && save->isEnabled();
     view->close();
+    const QDir first(paths.first());
+    for (const auto& file:QStringList{"summary.json","mixed.wav","keep.txt"}) {
+        QFile extra(first.filePath(file));
+        if (!extra.open(QIODevice::WriteOnly)) return false;
+    }
+    if (removeRecordingFiles(root+"/other",first,true) ||
+        !removeRecordingFiles(root,first,false) || first.exists("transcript.txt") ||
+        first.exists("summary.json") || !first.exists("mixed.wav") ||
+        !removeRecordingFiles(root,first,true) || first.exists("mixed.wav") ||
+        !first.exists("keep.txt") || !QFile::exists(paths.last()+"/transcript.txt")) return false;
+    QFile::remove(first.filePath("keep.txt"));
     return ok;
 }
 
@@ -370,7 +393,9 @@ int runChecks(MainWindow &w) {
     if (!list->item(1)->isHidden() || list->item(2)->isHidden()) return 22;
     search->setText(" 林 ");
     if (list->item(0)->isHidden() || !list->item(2)->isHidden()) return 23;
+    if (star->text()!="☆" || star->isChecked()) return 106;
     star->click();
+    if (star->text()!="★" || !star->isChecked()) return 107;
     search->clear();
     only->setChecked(true);
     if (list->item(0)->isHidden() || !list->item(2)->isHidden()) return 24;

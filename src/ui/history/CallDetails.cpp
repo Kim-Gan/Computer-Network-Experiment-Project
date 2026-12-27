@@ -111,6 +111,15 @@ CallDetails::CallDetails(MainWindow* owner, const QString& name, const QString& 
     connect(generate,&QPushButton::clicked,this,&CallDetails::startNotes);
     top->addWidget(convert);
     top->addWidget(generate);
+    manage=new QPushButton("管理");
+    manage->setObjectName("manageRecording");
+    auto menu=new QMenu(manage);
+    menu->setStyleSheet("QMenu{background:white;color:#19345b;padding:5px;} QMenu::item{padding:8px 14px;} QMenu::item:selected{background:#edf3ff;} QMenu::item:disabled{color:#a9b3c4;}");
+    deleteText=menu->addAction("仅删除转写及纪要");
+    connect(deleteText,&QAction::triggered,this,[this]{deleteSegment(false);});
+    connect(menu->addAction("删除录音片段及关联文字"),&QAction::triggered,this,[this]{deleteSegment(true);});
+    manage->setMenu(menu);
+    top->addWidget(manage);
     layout->addLayout(top);
     auto split = new QSplitter(this);
     auto panel = [this,split](QTextBrowser* body,QString label,QString id,bool summary){
@@ -178,7 +187,7 @@ CallDetails::CallDetails(MainWindow* owner, const QString& name, const QString& 
         if (!isVisible()) return;
         if (code==0 && status==QProcess::NormalExit) {
             loadNotes();
-
+            updateStorage();
         } else {
             const auto error = QString::fromUtf8(worker->readAllStandardError()).trimmed();
             notice->setText(error.isEmpty() ? "纪要生成失败，请检查本地模型。" : error.right(300));
@@ -263,6 +272,7 @@ void CallDetails::syncControls() {
     time->setText(clockText(position->value())+" / "+clockText(master->duration()));
     const bool running = worker->state()!=QProcess::NotRunning;
     segments->setEnabled(!running && !mixing && !phone->transcribing);
+    manage->setEnabled(segments->isEnabled() && segments->currentIndex()>=0);
     generate->setEnabled(!mixing && !running && !transcript->document()->isEmpty() &&
                          !phone->transcribing);
     generate->setText(running ? "生成中…" : notes->document()->isEmpty() ? "生成纪要与待办" : "重新生成纪要");
@@ -297,7 +307,7 @@ void CallDetails::exportText(bool summary) {
 void CallDetails::refreshText() {
     QFile file(segments->currentData().toString()+"/transcript.txt");
     transcript->resetTranscript();
-    transcript->setPlaceholderText("此片段还没有转写。点击“开始转写”识别双方声音。");
+    transcript->setPlaceholderText(complete?"此片段还没有转写。点击“开始转写”识别双方声音。":"缺少原始音轨，当前片段无法转写。");
     if (file.open(QIODevice::ReadOnly)) {
         // Keep the original transcript and its summary hash intact. Only format the view.
         static const QRegularExpression line(R"(^\[(\d{2,5}):([0-5]\d)\.(\d{3})\]\s*(我|对方)：(.+)$)");
@@ -350,7 +360,45 @@ void CallDetails::refreshText() {
     }
     else if (file.exists()) transcript->setPlaceholderText("无法读取转写文件，请检查文件权限。");
     loadNotes();
+    updateStorage();
 
+}
+
+void CallDetails::updateStorage() {
+    const QDir folder(segments->currentData().toString());
+    qint64 bytes=0;
+    for (const auto& name:lablink::recordingFiles(true))
+        bytes+=QFileInfo(folder.filePath(name)).size();
+    manage->setText("管理 · "+QLocale().formattedDataSize(bytes,1));
+    deleteText->setEnabled(lablink::hasRecordingFiles(folder,false));
+}
+
+void CallDetails::deleteSegment(bool audio) {
+    if (!manage->isEnabled()) return;
+    const auto index=segments->currentIndex();
+    const QDir folder(segments->currentData().toString());
+    auto message=segments->currentText()+(audio?
+        "\n将永久删除本片段的双方音轨、混音、转写及纪要。":
+        "\n将永久删除本片段的转写、发言时间及纪要，保留录音。");
+    message+="\n其他片段、通话记录和已导出的文件不受影响。确认删除？";
+    QPointer<CallDetails> guard(this);
+    if (QMessageBox::warning(this,"确认删除",message,QMessageBox::Yes|QMessageBox::No,
+                              QMessageBox::No)!=QMessageBox::Yes || !guard) return;
+    if (!isVisible() || mixing || phone->transcribing || worker->state()!=QProcess::NotRunning ||
+        index!=segments->currentIndex()) return;
+    player->stop();
+    player->setSource({});
+    const bool removed=lablink::removeRecordingFiles(phone->history.recordingRoot(),folder,audio);
+    if (!removed) {
+        QMessageBox::warning(this,"未能完成删除","请检查文件是否被占用、目录位置和权限。部分文件可能已经移除。");
+        if (!guard) return;
+    }
+    if (!lablink::hasRecordingFiles(folder)) {
+        QSignalBlocker block(segments);
+        segments->removeItem(index);
+        if (segments->count()==0) { close(); return; }
+    }
+    loadSegment();
 }
 
 void CallDetails::loadSegment() {
@@ -358,15 +406,17 @@ void CallDetails::loadSegment() {
     player->stop();
     player->setSource(QUrl());
     saveAudio->setEnabled(false);
+    updateStorage();
     complete = folder.exists("local.wav") && folder.exists("remote.wav");
     notice->show();
     const QFileInfo cached(folder.filePath("mixed.wav"));
-    if (complete && cached.size()>44 && !cached.isSymLink() &&
+    if (cached.size()>44 && !cached.isSymLink() &&
         cached.lastModified()>=QFileInfo(folder.filePath("local.wav")).lastModified() &&
         cached.lastModified()>=QFileInfo(folder.filePath("remote.wav")).lastModified()) {
         player->setSource(QUrl::fromLocalFile(cached.absoluteFilePath()));
         saveAudio->setEnabled(true);
-        notice->hide();
+        if (complete) notice->hide();
+        else notice->setText("原始音轨缺失，可播放已有混音，无法重新转写。");
     } else if (!complete) {
         notice->setText("双方录音不完整，仍可查看已有文字记录。");
     } else {
@@ -377,6 +427,7 @@ void CallDetails::loadSegment() {
         connect(thread,&QThread::finished,thread,&QObject::deleteLater);
         connect(thread,&QThread::finished,this,[this,folder,ok]{
             mixing=false;
+            updateStorage();
             if (*ok) {
                 notice->hide();
                 player->setSource(QUrl::fromLocalFile(folder.filePath("mixed.wav")));

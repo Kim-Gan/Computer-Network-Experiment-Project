@@ -5,6 +5,7 @@
 #include "MainWindow.h"
 #include "ui/video/VideoWindow.h"
 #include <QtWidgets>
+#include <QSqlQuery>
 
 namespace {
 enum ContactRole { Number = Qt::UserRole, Name, Group, Favorite, Availability };
@@ -95,10 +96,20 @@ MainWindow::MainWindow(bool live) {
     filters->addWidget(group,1);
     filters->addWidget(favorites);
     ui.membersLayout->insertLayout(2,filters);
-    auto star = new QPushButton("☆ 收藏联系人",side);
+    auto star = new QPushButton("☆",side);
+    star->setFixedSize(36,36);
+    star->setCursor(Qt::PointingHandCursor);
+    star->setCheckable(true);
+    star->setStyleSheet(R"(
+        QPushButton { background:transparent; color:#607491; border:1px solid transparent;
+                      padding:0; border-radius:10px; font:24px "Segoe UI Symbol"; }
+        QPushButton:checked { color:#bf7606; }
+        QPushButton:hover { background:#fff4d8; color:#b86b00; }
+        QPushButton:focus { border-color:#3973cf; }
+        QPushButton:disabled { color:#bdc9d8; }
+    )");
     star->setObjectName("favoriteButton");
     star->setEnabled(false);
-    ui.membersLayout->insertWidget(ui.membersLayout->indexOf(ui.accountLabel),star);
     connect(group,&QComboBox::currentIndexChanged,this,&MainWindow::filterContacts);
     connect(favorites,&QCheckBox::toggled,this,&MainWindow::filterContacts);
     connect(search,&QLineEdit::textChanged,this,&MainWindow::filterContacts);
@@ -109,6 +120,7 @@ MainWindow::MainWindow(bool live) {
         const bool enabled = !item->data(Favorite).toBool();
         QString error;
         if (!repository.setFavorite(item->data(Number).toString(),enabled,error)) {
+            filterContacts();
             QMessageBox::warning(this,"无法更改收藏",error);
             return;
         }
@@ -186,8 +198,15 @@ MainWindow::MainWindow(bool live) {
     detailName->setObjectName("detailName");
     detailPresence = new QLabel;
     detailPresence->setObjectName("detailPresence");
-    for (auto label : {detailAvatar,detailName,detailPresence})
-        info->addWidget(label,0,Qt::AlignCenter);
+    info->addWidget(detailAvatar,0,Qt::AlignCenter);
+    auto nameRow=new QHBoxLayout;
+    nameRow->addStretch();
+    nameRow->addSpacing(star->width());
+    nameRow->addWidget(detailName);
+    nameRow->addWidget(star);
+    nameRow->addStretch();
+    info->addLayout(nameRow);
+    info->addWidget(detailPresence,0,Qt::AlignCenter);
     auto fields = new QGridLayout;
     fields->setContentsMargins(0,16,0,16);
     fields->setHorizontalSpacing(24);
@@ -269,7 +288,36 @@ MainWindow::MainWindow(bool live) {
     if (live) {
         ui.responseCaption->hide();
         result->hide();
-        ui.profileButton->setEnabled(false);
+        auto me=ui.profileButton;
+        me->setCursor(Qt::PointingHandCursor);
+        me->setToolTip("我的账号");
+        me->setAccessibleName("我的账号");
+        auto menu=new QMenu(me);
+        menu->setStyleSheet(R"(
+            QMenu { background:white; border:1px solid #dbe4f1; padding:5px; color:#19345b; }
+            QMenu::item { padding:10px 16px; border-radius:6px; font:14px "Microsoft YaHei UI"; }
+            QMenu::item:selected { background:#eaf2ff; color:#185dc4; }
+            QMenu::separator { height:1px; background:#e5ebf4; margin:4px 8px; }
+            QMenu::item:disabled { color:#96a7bd; }
+        )");
+        auto edit=menu->addAction("个人资料与修改密码");
+        connect(edit,&QAction::triggered,this,[this]{ if (manageAccount) manageAccount(true); });
+        menu->addSeparator();
+        logout=menu->addAction("退出登录");
+        connect(me,&QPushButton::clicked,this,[me,menu]{
+            menu->popup(me->mapToGlobal(QPoint(me->width()+8,0)));
+        });
+        auto sync=new QPushButton("同步成员",side);
+        sync->setObjectName("syncMembers");
+        sync->setCursor(Qt::PointingHandCursor);
+        sync->setStyleSheet("QPushButton{background:transparent;color:#175dc3;font-size:14px;padding:4px;}");
+        auto row=new QHBoxLayout;
+        const int index=ui.membersLayout->indexOf(ui.countLabel);
+        ui.membersLayout->removeWidget(ui.countLabel);
+        row->addWidget(ui.countLabel,1);
+        row->addWidget(sync);
+        ui.membersLayout->insertLayout(index,row);
+        connect(sync,&QPushButton::clicked,this,[this]{ if (manageAccount) manageAccount(false); });
         returnToCall = new QPushButton(this);
         returnToCall->setStyleSheet("QPushButton{background:#16385e;color:white;padding:10px;border-radius:9px} QPushButton:hover{background:#21507d}");
         returnToCall->setText("返回通话窗口");
@@ -280,11 +328,6 @@ MainWindow::MainWindow(bool live) {
         video = new VideoWindow(this, true);
         dialVideo->setText("视频呼叫");
         ui.badge->setText("SIP 已连接");
-        logout = new QPushButton("退出登录");
-        ui.footer->addWidget(logout);
-        contactLogout = new QPushButton("退出登录");
-        panel->addWidget(contactLogout,0,Qt::AlignRight);
-        connect(contactLogout,&QPushButton::clicked,logout,&QPushButton::click);
         answer = new QPushButton("接听");
         mute = new QPushButton("静音");
         bar->insertWidget(0,answer);
@@ -334,6 +377,33 @@ MainWindow::MainWindow(bool live) {
     });
 }
 
+static QPixmap memberPhoto(const QByteArray& pixels) {
+    if (pixels.size()!=64*64*3) return {};
+    QPixmap out(64,64);
+    out.fill(Qt::transparent);
+    QPainter p(&out);
+    QPainterPath circle;
+    circle.addEllipse(0,0,64,64);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setClipPath(circle);
+    p.drawImage(0,0,QImage(reinterpret_cast<const uchar*>(pixels.constData()),64,64,QImage::Format_RGB888));
+    return out;
+}
+
+void MainWindow::reloadDirectory(const lablink::AccountKey& account) {
+    auto list=findChild<QListWidget*>("members");
+    const auto selected=list->currentItem()?list->currentItem()->data(Number).toString():QString();
+    const auto filter=findChild<QComboBox*>("groupFilter")->currentText();
+    const bool starred=findChild<QCheckBox*>("favoritesOnly")->isChecked();
+    loadContacts(account);
+    findChild<QComboBox*>("groupFilter")->setCurrentText(filter);
+    findChild<QCheckBox*>("favoritesOnly")->setChecked(starred);
+    filterContacts();
+    for(int i=0;i<list->count();++i)
+        if (!list->item(i)->isHidden() && list->item(i)->data(Number).toString()==selected)
+            list->setCurrentRow(i);
+}
+
 void MainWindow::loadContacts(const lablink::AccountKey& account) {
     auto list = findChild<QListWidget*>("members");
     auto group = findChild<QComboBox*>("groupFilter");
@@ -345,13 +415,27 @@ void MainWindow::loadContacts(const lablink::AccountKey& account) {
     favorites->setChecked(false);
     QString error;
     const auto rows = repository.load(account,error);
+    QHash<QString,QPixmap> photos;
+    if (account.server!="mock" && error.isEmpty()) {
+        QSqlQuery q(lablink::DatabaseManager::connection());
+        if (q.prepare("SELECT number,pixels FROM member_photos WHERE server=?")) {
+            q.addBindValue(account.server);
+            if (q.exec()) while (q.next()) photos.insert(q.value(0).toString(),memberPhoto(q.value(1).toByteArray()));
+        }
+    }
+    auto me=findChild<QPushButton*>("profileButton");
+    auto photo=photos.value(account.extension);
+    me->setText(photo.isNull()?"我":"");
+    me->setIcon(photo.isNull()?QIcon():QIcon(photo));
+    me->setIconSize({44,44});
     const QStringList colors{"#4267bc","#168478","#8655a5","#bc614c","#397991"};
     for (const auto& c : rows) {
         if (c.number==account.extension) continue;
         if (group->findText(c.group)<0) group->addItem(c.group);
         const QColor color(colors[list->count()%colors.size()]);
         auto item = new QListWidgetItem(list);
-        item->setIcon(QIcon(portrait(c.name.left(1),color)));
+        auto picture=photos.value(c.number);
+        item->setIcon(QIcon(picture.isNull()?portrait(c.name.left(1),color):picture));
         item->setSizeHint({240,60});
         item->setData(Number,c.number);
         item->setData(Name,c.name);
@@ -396,7 +480,11 @@ void MainWindow::filterContacts() {
     updateProfile();
     bool valid = item && !item->isHidden() && favoritesAvailable;
     star->setEnabled(valid);
-    star->setText(valid && item->data(Favorite).toBool() ? "★ 取消收藏" : "☆ 收藏联系人");
+    const bool saved=valid && item->data(Favorite).toBool();
+    star->setChecked(saved);
+    star->setText(saved?"★":"☆");
+    star->setToolTip(saved?"取消收藏":"收藏联系人");
+    star->setAccessibleName(star->toolTip());
 }
 
 QStringList MainWindow::contactNumbers() const {
@@ -478,7 +566,10 @@ void MainWindow::setBusy(bool busy) {
     if (busy==inCall) return;
     inCall = busy;
     syncContactActions();
-    if (contactLogout) contactLogout->setEnabled(!busy);
+    if (auto sync=findChild<QPushButton*>("syncMembers")) {
+        sync->setEnabled(!busy && !sync->property("syncing").toBool());
+        findChild<QPushButton*>("profileButton")->setEnabled(!busy);
+    }
     settings->setBusy(busy);
     historyPage->setBusy(busy);
     findChild<QPushButton*>("clearButton")->setEnabled(!busy);

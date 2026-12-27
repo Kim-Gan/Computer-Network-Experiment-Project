@@ -5,6 +5,7 @@
 #include "contacts/ContactRepository.h"
 #include "contacts/Presence.h"
 #include "history/CallHistory.h"
+class QAction;
 class HistoryPage;
 class DevicePage;
 class QLineEdit;
@@ -15,8 +16,11 @@ class VideoWindow;
 class MainWindow : public QWidget {
 public:
     explicit MainWindow(bool live = false);
-    QPushButton *logout = nullptr, *answer = nullptr, *mute = nullptr;
+    QAction *logout = nullptr;
+    QPushButton *answer = nullptr, *mute = nullptr;
     void setIdentity(const QString& extension, const QString& server, int accountId = -1);
+    std::function<void(bool)> manageAccount;
+    void reloadDirectory(const lablink::AccountKey& account);
     void showDialer();
     QString dialTarget() const;
     void syncContactActions();
@@ -38,7 +42,7 @@ public:
 private:
     QWidget *dialPage, *profile, *emptyProfile;
     QLabel *detailAvatar, *detailName, *detailNumber, *detailGroup, *detailPresence;
-    QPushButton *contactVoice, *contactVideo, *contactLogout = nullptr;
+    QPushButton *contactVoice, *contactVideo;
     QString selectedTarget;
     void updateProfile();
     HistoryPage* historyPage;
