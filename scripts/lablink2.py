@@ -53,7 +53,7 @@ def restore():
         run('nft','delete','table','inet','lablink_tmp')
     backup.rename(backup.with_name('lablink-save-'+str(time.time_ns())))
     print('Local mode restored.')
-def lan(a,b):
+def lan(a,b,accounts=False):
     peers=[ip.IPv4Address(x) for x in (a,b)]
     if len(set(peers))!=2 or not all(any(x in ip.ip_network(net) for net in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')) for x in peers):
         sys.exit('Use two distinct private Wi-Fi IPv4 addresses.')
@@ -76,11 +76,13 @@ def lan(a,b):
  }
 }
 ''' % (a,b,a,b)
+    if accounts:
+        rules=rules.replace('  iifname "enp0s9" drop', '  iifname "enp0s9" ip saddr { %s, %s } tcp dport 18444 accept\n  iifname "enp0s9" drop' % (a,b))
     if 'table inet lablink_tmp' in out('nft','list','tables'): sys.exit('Existing lablink_tmp table.')
     run('nft','-f','-',input=rules)
     backup.mkdir(mode=0o700)
     for f in files: shutil.copy2(f,backup/f.name)
-    client=None
+    client=service=None
     try:
         install_hook()
         run('ip','link','set',dev,'up')
@@ -108,7 +110,12 @@ def lan(a,b):
         verify(addr)
         print('Both clients use:',addr)
         print('Keep this terminal open. Press Ctrl+C to restore local mode.',flush=True)
+        if accounts:
+            service=sp.Popen([sys.executable,'-I',str(Path(__file__).with_name('lablink_accounts.py')),str(addr),a,b])
         while True:
+            if service and service.poll() is not None:
+                print('Account service stopped. SIP still available.')
+                service=None
             time.sleep(2)
             if client.poll() is not None or str(address) not in out('ip','-4','addr','show','dev',dev):
                 raise RuntimeError('DHCP stopped or address changed')
@@ -117,6 +124,9 @@ def lan(a,b):
     except KeyboardInterrupt:
         print('Leaving LAN mode...')
     finally:
+        if service and service.poll() is None:
+            service.terminate()
+            service.wait()
         if client and client.poll() is None:
             client.terminate()
             try: client.wait(timeout=4)
@@ -130,4 +140,5 @@ if __name__=='__main__':
     if os.geteuid(): sys.exit('Run with sudo')
     if sys.argv[1:]==['local']: restore()
     elif len(sys.argv)==4 and sys.argv[1]=='lan': lan(*sys.argv[2:])
-    else: sys.exit('lan <pc1> <pc2> | local')
+    elif len(sys.argv)==4 and sys.argv[1]=='accounts': lan(*sys.argv[2:],accounts=True)
+    else: sys.exit('lan <pc1> <pc2> | accounts <pc1> <pc2> | local')
